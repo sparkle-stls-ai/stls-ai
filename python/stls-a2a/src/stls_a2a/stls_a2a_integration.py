@@ -25,6 +25,7 @@ import httpx
 import json
 from .stls_a2a_transport import SecureA2ATransport, A2AMessage
 from .stls_a2a_utils import to_a2a
+from stls_core import request_with_retry, send_with_retry, stream_with_retry
 from .stls_a2a_adapters import (
     AgentAdapter,
     create_adapter,
@@ -162,6 +163,13 @@ SSE_HEARTBEAT_SECONDS: float = float(os.getenv("STLS_SSE_HEARTBEAT_SECONDS", "15
 #   STLS_A2A_STREAM_TIMEOUT   max silence (seconds) between two SSE events in
 #                             stream_secure_message. Default 300.
 # Invalid or non-positive values fall back to the default.
+#
+# On top of these timeouts, send_secure_message, stream_secure_message and
+# create_pqc_a2a_transport all retry a transient connect error or a
+# 502/503/504 (a target still cold-starting, e.g. Cloud Run scaled to
+# zero) — see stls_core.stls_core_http_retry for the policy (shared with
+# stls-core's own handshake and A2AClient's plain path) and its own
+# STLS_HTTP_RETRY_ATTEMPTS / STLS_HTTP_RETRY_BACKOFF_SECONDS env vars.
 def _env_positive_float(name: str, default: float) -> float:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
@@ -516,29 +524,19 @@ class SecureA2ATransportAdapter:
             write=30.0, pool=10.0,
         )
         async with httpx.AsyncClient(timeout=_sse_timeout) as sse_client:
-            async with sse_client.stream(
-                "POST",
-                self._stream_url,
-                json=encrypted,
-                headers=_headers,
+            # stream_with_retry() retries a connect error or a transient
+            # 502/503/504 (e.g. the remote agent still cold-starting on
+            # Cloud Run) before any chunk is yielded; it also already
+            # reads the body of a non-retryable error status (e.g. a 401
+            # identity challenge) before raising, for the same reason this
+            # code used to do it manually here — see git history (#issue
+            # a2a-cold-start-retry) for the hard-won lesson that made that
+            # necessary on the streaming path.
+            async with stream_with_retry(
+                sse_client, "POST", self._stream_url,
+                json=encrypted, headers=_headers,
+                operation="stream_secure_message",
             ) as resp:
-                try:
-                    resp.raise_for_status()
-                except httpx.HTTPStatusError:
-                    # Reads the body WHILE still inside this `async with`
-                    # block, before it propagates out and both nested
-                    # `async with` blocks (this one, then the client's own)
-                    # close the underlying stream on the way out. Once
-                    # closed, response.aread() raises httpx.StreamClosed —
-                    # too late to read by the time a caller's `except`
-                    # clause gets control. Caught the hard way: a 401
-                    # identity-challenge-required response reaching
-                    # identity_challenge_from_response() (stls_a2a_secure_remote.py)
-                    # AFTER this point always returned None — the retry
-                    # never fired for any real (non-mocked) streaming
-                    # caller, found debugging samples/client/sofia-client-secure.
-                    await resp.aread()
-                    raise
                 event_type = ""
                 async for raw_line in resp.aiter_lines():
                     line = raw_line.strip()
@@ -624,12 +622,14 @@ class SecureA2ATransportAdapter:
                 "X-A2A-Session-ID": self.session_id,
                 **(extra_headers or {}),
             }
-            response = await self.client.post(
-                self._secure_url,
-                json=encrypted,
-                headers=_sync_headers,
+            response = await send_with_retry(
+                lambda: self.client.post(
+                    self._secure_url,
+                    json=encrypted,
+                    headers=_sync_headers,
+                ),
+                operation="send_secure_message",
             )
-            response.raise_for_status()
             decrypted_msg = self.transport.decrypt_message(response.json())
             return decrypted_msg.model_dump(exclude_none=True)
 
@@ -2024,7 +2024,10 @@ async def create_pqc_a2a_transport(
         )
     )
     try:
-        resp = await _http.post(url, json=req.model_dump())
+        resp = await request_with_retry(
+            lambda: _http.post(url, json=req.model_dump()),
+            operation="pqc_handshake",
+        )
     except httpx.HTTPError as exc:
         raise RuntimeError(f"PQC handshake HTTP request to {url} failed: {exc}") from exc
     finally:

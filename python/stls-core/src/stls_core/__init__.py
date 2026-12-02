@@ -61,6 +61,7 @@ from .stls_core_client_handshake import (
     perform_pqc_client_handshake,
 )
 from .stls_core_session_establish import establish_session, resolve_transport
+from .stls_core_http_retry import request_with_retry, send_with_retry, stream_with_retry
 from .providers import (
     BlockableResult,
     KeyProvider,
@@ -103,7 +104,7 @@ from .auth import (
     hash_key,
 )
 
-__version__ = "0.1.11"
+__version__ = "0.1.12"
 
 __all__ = [
     # constants
@@ -159,6 +160,10 @@ __all__ = [
     # session establishment (issue #5)
     "establish_session",
     "resolve_transport",
+    # HTTP retry policy
+    "request_with_retry",
+    "send_with_retry",
+    "stream_with_retry",
     # providers
     "BlockableResult",
     "KeyProvider",

@@ -7,6 +7,46 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.12] — 2026-12-02
+
+### Fixed
+- Real production symptom, found via `samples/client/sofia-client-secure`:
+  `perform_client_handshake()`/`perform_pqc_client_handshake()` — used by
+  `establish_session()` for **every** key provider (base, arqit_py, pqc
+  alike) — had no retry at all, so a target still cold-starting (e.g. a
+  Cloud Run instance scaled to zero) failed the handshake outright on a
+  transient connection error or a 502/503/504, with no second attempt.
+  `stls-a2a` and `stls-mcp` both inherit the fix unmodified, since they
+  call into this module rather than duplicating the handshake HTTP call.
+
+### Added
+- New shared retry policy module, `stls_core_http_retry.py`
+  (`request_with_retry`/`send_with_retry`/`stream_with_retry`, all
+  re-exported from the package root). Retries only a transient
+  *infrastructure* failure — a connection error, or an HTTP
+  502/503/504 — never a 4xx or any other 5xx.
+  - `STLS_HTTP_RETRY_ATTEMPTS` (default 2) and
+    `STLS_HTTP_RETRY_BACKOFF_SECONDS` (default 1.0, linear backoff)
+    environment variables.
+  - Wired into `perform_client_handshake()`/`perform_pqc_client_handshake()`.
+  - `stls-a2a` 0.1.18 moved its own (newly-added, same-shaped) retry
+    helper here and now imports it from `stls_core` instead, so its
+    `SecureA2ATransportAdapter`/`A2AClient` call sites share the exact
+    same policy and env vars as this package's handshake — no
+    provider-specific behavior anywhere in the retry logic itself.
+
+### Known limitation (documented, not fixed in this version)
+- `arqit_py`'s own device authentication/peering
+  (`KeyProviderClientArqitPy.start()`/`KeyProviderServerArqitPy.start()`
+  → the vendored Arqit SDK's `authenticate_device()`) is **not** covered
+  by this retry policy: it goes through the SDK's own synchronous
+  `requests` calls (a closed-source dependency, fixed 15s timeout, zero
+  retries of its own), a fundamentally different transport from the
+  async `httpx` calls this module retries. See this README's "Client-
+  Side HTTP Retries" and "Available extras" (`arqit_py` notes) sections
+  for the existing, separate concurrency/locking mitigations already in
+  place around that SDK.
+
 ## [0.1.11] — 2026-11-22
 
 Exports `AtRestCipher` (issue #20) from the package's public `__init__.py`

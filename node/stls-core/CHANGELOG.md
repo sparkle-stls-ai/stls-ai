@@ -9,6 +9,33 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.12] — 2026-12-02
+
+Mirrors [`python/stls-core` 0.1.12](../../python/stls-core/CHANGELOG.md).
+
+### Fixed
+- Same symptom as the Python side: `performClientHandshake()`/
+  `performPqcClientHandshake()` — used for every key provider
+  (base/arqit_py/pqc alike) — had no retry at all, so a target still
+  cold-starting (e.g. a Cloud Run instance scaled to zero) failed the
+  handshake outright on a thrown connection error or a 502/503/504,
+  with no second attempt.
+
+### Added
+- New `http-retry.ts` (`requestWithRetry`, re-exported from `index.ts`),
+  a straight port of `python/stls-core`'s `stls_core_http_retry.py` —
+  same env vars, same transient-failure definition. Retries only a
+  connection error or an HTTP 502/503/504; never a 4xx or any other 5xx.
+  - `STLS_HTTP_RETRY_ATTEMPTS` (default 2) and
+    `STLS_HTTP_RETRY_BACKOFF_SECONDS` (default 1.0, linear backoff)
+    environment variables.
+  - Wired into `performClientHandshake()`/`performPqcClientHandshake()`
+    (`client-handshake.ts`).
+  - Does not cover the Arqit sidecar RPC (a local Unix-socket call, not
+    a cold-starting remote target) or, on the Python sidecar side, the
+    vendored Arqit SDK's own synchronous HTTP calls during device
+    authentication — same documented limitation as the Python side.
+
 ## [0.1.11] — 2026-11-22
 
 Mirrors [`python/stls-core` 0.1.11](../../python/stls-core/CHANGELOG.md)

@@ -228,6 +228,42 @@ for a runnable end-to-end demo (one device-agent + two consumer
 `providers/stls_core_providers_keystore.py`'s own module docstring for
 the lock's exact Redis layout.
 
+## Client-Side HTTP Retries
+
+`perform_client_handshake()`/`perform_pqc_client_handshake()` — the two
+HTTP call sites `establish_session()` uses for **every** key provider
+(`base`, `arqit_py`, `pqc` alike) — retry a transient *infrastructure*
+failure: a connection error, or an HTTP 502/503/504, the signature of a
+target still cold-starting (e.g. a Cloud Run instance scaled to zero).
+A 4xx or any other 5xx is never retried — it's not a "come back in a
+second" error. `stls-a2a`'s `SecureA2ATransportAdapter`/`A2AClient` and
+`stls-mcp` share this exact policy (imported from here, not
+duplicated), so the behavior and env vars below are the same
+everywhere in the stack.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `STLS_HTTP_RETRY_ATTEMPTS` | 2 | extra attempts after the first one. `0` disables retrying entirely. |
+| `STLS_HTTP_RETRY_BACKOFF_SECONDS` | 1.0 | linear backoff unit: the Nth retry waits `N × this many seconds`. |
+
+See `stls_core_http_retry.py` for the policy itself
+(`request_with_retry`/`send_with_retry`/`stream_with_retry` — the last
+two reused by `stls-a2a` for its own non-handshake, message-send call
+sites; this package's own handshake only needs `request_with_retry`,
+since it isn't a streaming call).
+
+**Known limitation — does *not* cover `arqit_py`'s own device
+authentication.** `KeyProviderClientArqitPy.start()`/
+`KeyProviderServerArqitPy.start()` call into the vendored, closed-source
+Arqit SDK's `authenticate_device()`, which goes over that SDK's own
+synchronous `requests` calls with a fixed 15s timeout and no retry of
+its own — a fundamentally different transport from the async `httpx`
+calls this section's policy retries, and one this project doesn't
+control the source of. A device-identity-level cold start there is not
+retried by anything in this codebase today. See the `arqit_py` notes
+under "Available extras" above for the existing (separate) concurrency/
+locking mitigations already built around that SDK.
+
 ## Configuration
 
 Copy `.env.example` to `.env` and adjust the values. Main variables:

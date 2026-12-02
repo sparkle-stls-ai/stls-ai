@@ -31,6 +31,7 @@ import httpx
 from .stls_core_constants import HANDSHAKE_PATH, HANDSHAKE_PQC_PATH
 from .stls_core_crypto import StlsTransport
 from .stls_core_handshake import HandshakeRequest, HandshakeResponse, verify_handshake_proof
+from .stls_core_http_retry import request_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,10 @@ async def perform_client_handshake(
     owns_client = httpx_client is None
     client = httpx_client or httpx.AsyncClient()
     try:
-        resp = await client.post(url, json=request.model_dump())
+        resp = await request_with_retry(
+            lambda: client.post(url, json=request.model_dump()),
+            operation="perform_client_handshake",
+        )
     except httpx.HTTPError as exc:
         raise StlsHandshakeFailed(f"HTTP handshake failed against {url}: {exc}") from exc
     finally:
@@ -209,7 +213,10 @@ async def perform_pqc_client_handshake(
         owns_client = httpx_client is None
         client = httpx_client or httpx.AsyncClient()
         try:
-            resp = await client.post(url, json=request.model_dump())
+            resp = await request_with_retry(
+                lambda: client.post(url, json=request.model_dump()),
+                operation="perform_pqc_client_handshake",
+            )
         except httpx.HTTPError as exc:
             raise StlsHandshakeFailed(
                 f"PQC HTTP handshake failed against {url}: {exc}"

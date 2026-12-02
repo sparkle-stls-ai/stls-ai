@@ -846,6 +846,55 @@ response = await adapter.send_secure_message({...})
 `/stls/pqc/handshake` endpoint — this happens automatically in `create_secure_a2a_endpoint()`
 when `KEY_PROVIDER_NAME=pqc`. Requires `liboqs-python` (the `[pqc]` extra).
 
+## Client-Side HTTP Timeouts and Retries
+
+These apply to the `/secure-a2a` message send/stream (`SecureA2ATransportAdapter`)
+and to the plain `A2AClient` — **uniformly regardless of `KEY_PROVIDER_NAME`**
+(`base` / `arqit_py` / `pqc`): they sit at the message-transport layer, below
+whichever provider already supplied the session key. The one provider-specific
+HTTP call on this package's own side is the PQC handshake itself
+(`create_pqc_a2a_transport`), covered by the same retry policy below (it's
+the same `stls_core_http_retry.request_with_retry` used by `stls-core`'s
+own `perform_pqc_client_handshake`). `base` resolves its key locally (no
+network call). `arqit_py`'s own key *peering* runs over its proprietary
+socket/MQTT transport (not HTTP, not covered here — see
+[Logging and Troubleshooting](#logging-and-troubleshooting) above for its
+serialization behavior); its *device authentication* step, separately, goes
+through the vendored Arqit SDK's own synchronous HTTP calls with no retry of
+their own — a known limitation documented in
+[`stls-core`'s README](../stls-core/README.md#client-side-http-retries),
+not fixable from this package.
+
+### Timeouts
+
+Both client's timeouts are environment-configurable, no code change or rebuild needed. Invalid or non-positive values fall back to the default, with a warning logged.
+
+| Variable | Default | Client | Purpose |
+|---|---|---|---|
+| `STLS_A2A_REQUEST_TIMEOUT` | 120s | `SecureA2ATransportAdapter` | read/write/pool timeout of a non-streaming encrypted request (`send_secure_message`) and of the PQC handshake. Raised from a hard-coded 30s (0.1.17) so a remote agent needing longer (LLM + tools, or its own cold start) doesn't fail with "Client Request timed out". |
+| `STLS_A2A_STREAM_TIMEOUT` | 300s | `SecureA2ATransportAdapter` | max silence between two SSE events in `stream_secure_message`. Only the gap between events, not the whole stream's duration — a server emitting periodic keep-alives (`STLS_SSE_HEARTBEAT_SECONDS`) resets it, so it only fires if the server is actually dead. |
+| `STLS_A2A_PLAIN_TIMEOUT` | 30s | `A2AClient` | same as `STLS_A2A_REQUEST_TIMEOUT`, for the plain (unencrypted) non-streaming calls (`call`, `_fetch_cards`). New in 0.1.18 — previously a constructor-only argument fixed at 30s, no environment override. |
+| `STLS_A2A_PLAIN_STREAM_TIMEOUT` | 300s | `A2AClient` | same as `STLS_A2A_STREAM_TIMEOUT`, for `stream()`. New in 0.1.18. |
+| `STLS_A2A_PLAIN_CONNECT_TIMEOUT` | 15s | `A2AClient` | connect-phase timeout, both plain calls. New in 0.1.18 — previously hard-coded (10s on the stream path, folded into the single `timeout` value elsewhere). |
+| `STLS_HTTP_TIMEOUT` / `STLS_HTTP_CONNECT_TIMEOUT` | 60s / 15s | `ContextualSecureRemoteA2aAgent` / `SecureSessionManager` (`stls_a2a_secure_remote.py`) | separate ADK-integration clients, not `SecureA2ATransportAdapter`/`A2AClient` — see their own `http_timeout=` constructor argument. Raised from httpx's 5s default (0.1.16), which caused "503 Network communication error" against a cold-starting remote agent. |
+
+Every client also splits a **connect** timeout from the total/read one (`httpx.Timeout(total, connect=...)`) — a server that's merely slow to *respond* gets the long budget, while one that's simply unreachable (DNS/TCP failure) still fails fast.
+
+### Retries
+
+On top of the timeouts above, `send_secure_message`, `stream_secure_message`, `create_pqc_a2a_transport`, and all three `A2AClient` calls (`call`/`stream`/`_fetch_cards`) retry a **transient infrastructure failure** — a connection error, or an HTTP 502/503/504 — the signature of a target still cold-starting (e.g. a Cloud Run instance scaled to zero). A 4xx or any other 5xx is never retried: it's not a "come back in a second" error.
+
+For a streaming call, only the connect-and-check-status phase is retried — once the first chunk has reached the caller (who may already have forwarded it onward), a later failure is never retried.
+
+This package doesn't define its own retry policy: it imports `stls_core`'s (`stls_core.stls_core_http_retry`), the same one used by `establish_session()`'s handshake for every key provider — so the env vars below, and the policy itself, are identical everywhere in the stack, not an A2A-specific behavior.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `STLS_HTTP_RETRY_ATTEMPTS` | 2 | extra attempts after the first one. `0` disables retrying entirely. |
+| `STLS_HTTP_RETRY_BACKOFF_SECONDS` | 1.0 | linear backoff unit: the Nth retry waits `N × this many seconds`. |
+
+See [`stls-core`'s README](../stls-core/README.md#client-side-http-retries) and `stls_core_http_retry.py` for the policy itself (`request_with_retry`/`send_with_retry`/`stream_with_retry`). Requires `stls_core>=0.1.12`.
+
 ## File Support in Agent Adapters
 
 The adapters support payloads with attached files via the `FilePart` type. The file can be sent inline as base64 (`FileInline`) or referenced by URI (`FileReference`). The standard `messages/send` part structure:

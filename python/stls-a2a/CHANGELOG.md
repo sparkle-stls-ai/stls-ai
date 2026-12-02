@@ -7,6 +7,51 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.18] — 2026-12-02
+
+### Fixed
+- Real production symptom: the "introduce yourself" first message in
+  `samples/client/sofia-client-secure` failed outright with a 503 when
+  the target agent was a Cloud Run instance still scaling up from zero
+  — no second attempt existed anywhere on that path. The connect-retry
+  loop that already absorbed cold starts covered only reaching the
+  agent card/session, never the message send itself. The same gap
+  existed on the plain (unencrypted) client, which the previous
+  0.1.16/0.1.17 timeout fixes never touched.
+
+### Added
+- Reuses the new shared retry policy from `stls-core` 0.1.12
+  (`stls_core.stls_core_http_retry` — `request_with_retry`/
+  `send_with_retry`/`stream_with_retry`, imported directly rather than
+  duplicated), applied to both the encrypted and the plain client.
+  Retries only a transient *infrastructure* failure — a connection
+  error, or an HTTP 502/503/504 — never a 4xx or any other 5xx. For a
+  streaming request, only the connect + status-check phase is
+  retried: once the first chunk has been yielded to the caller, a
+  later failure is never retried (it may already have been forwarded
+  onward).
+  - `STLS_HTTP_RETRY_ATTEMPTS` (default 2) and
+    `STLS_HTTP_RETRY_BACKOFF_SECONDS` (default 1.0, linear backoff)
+    environment variables — same ones `stls-core`'s own handshake
+    uses, so the policy is identical regardless of `KEY_PROVIDER_NAME`.
+  - Wired into `SecureA2ATransportAdapter.send_secure_message`,
+    `.stream_secure_message`, and `create_pqc_a2a_transport` (secure
+    path), and into `A2AClient.call`, `.stream`, `._fetch_cards`
+    (plain path).
+  - Requires `stls_core>=0.1.12` (floor raised accordingly).
+- `A2AClient` timeouts are now also environment-configurable, matching
+  the pattern already used by the secure path (0.1.16/0.1.17):
+  `STLS_A2A_PLAIN_TIMEOUT` (default 30s), `STLS_A2A_PLAIN_CONNECT_TIMEOUT`
+  (default 15s), `STLS_A2A_PLAIN_STREAM_TIMEOUT` (default 300s). A new
+  `connect_timeout` constructor argument joins the existing `timeout`/
+  `stream_timeout` ones. Previously these were constructor-only, fixed
+  at 30s/300s with no environment override and no separate connect leg.
+
+### Changed
+- `A2AClient.__init__`'s `timeout`/`stream_timeout` default to `None`,
+  meaning "use the environment variable above" — passing an explicit
+  value behaves exactly as before.
+
 ## [0.1.17] — 2026-12-02
 
 ### Fixed
