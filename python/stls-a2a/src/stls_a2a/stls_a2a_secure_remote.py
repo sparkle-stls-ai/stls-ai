@@ -138,6 +138,59 @@ async def _maybe_await(value):
         return await value
     return value
 
+
+# ── HTTP timeouts ────────────────────────────────────────────────────────────
+# httpx's own default is 5s for connect/read/write/pool, which is too short
+# when the remote agent runs on a scale-to-zero platform (e.g. Cloud Run with
+# min instances = 0): a cold start easily takes longer, the request fails with
+# an httpx timeout (empty message) and the a2a-sdk reports it as
+# "503 Network communication error". The defaults below can be overridden:
+#   - per instance, via the http_timeout= argument of SecureSessionManager /
+#     ContextualSecureRemoteA2aAgent (float seconds or httpx.Timeout);
+#   - per process, via environment variables:
+#       STLS_HTTP_TIMEOUT          read/write/pool timeout, seconds (default 60)
+#       STLS_HTTP_CONNECT_TIMEOUT  connect timeout, seconds        (default 15)
+_DEFAULT_HTTP_TIMEOUT_S = 60.0
+_DEFAULT_HTTP_CONNECT_TIMEOUT_S = 15.0
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+        if value <= 0:
+            raise ValueError("must be > 0")
+        return value
+    except ValueError:
+        logger.warning(
+            "Invalid %s=%r (expected a positive number of seconds) — using %s",
+            name, raw, default,
+        )
+        return default
+
+
+def _resolve_http_timeout(
+    value: Union[httpx.Timeout, float, int, None] = None,
+) -> httpx.Timeout:
+    """
+    Builds the httpx.Timeout used by the internally created clients.
+
+    value:
+        httpx.Timeout  → used as is
+        float / int    → read/write/pool = value; connect = min(value, env/default connect)
+        None           → STLS_HTTP_TIMEOUT / STLS_HTTP_CONNECT_TIMEOUT, else 60s / 15s
+    """
+    if isinstance(value, httpx.Timeout):
+        return value
+    connect = _env_float("STLS_HTTP_CONNECT_TIMEOUT", _DEFAULT_HTTP_CONNECT_TIMEOUT_S)
+    if value is None:
+        total = _env_float("STLS_HTTP_TIMEOUT", _DEFAULT_HTTP_TIMEOUT_S)
+    else:
+        total = float(value)
+    return httpx.Timeout(total, connect=min(connect, total))
+
 # Methods expected to arrive via SSE from the ADK/a2a-sdk caller.
 # Intentional copy (not imported) from SSE_STREAM_METHODS in
 # stls_a2a_integration.py: here it's only used to recognize "streaming"
@@ -248,6 +301,12 @@ class SecureSessionManager:
                          derived from the remote agent's card (see
                          "Current Limitations and Notes" in README.md for
                          why that direction was rejected).
+        http_timeout:    timeout of the internal httpx client used for PQC
+                         handshakes (ignored if httpx_client is given): a
+                         float (seconds) or an httpx.Timeout. If None, uses
+                         STLS_HTTP_TIMEOUT / STLS_HTTP_CONNECT_TIMEOUT from
+                         the environment, else 60s / 15s connect. Raise it
+                         for targets that scale to zero (cold starts).
     """
 
     def __init__(
@@ -258,6 +317,7 @@ class SecureSessionManager:
         handshake_path: str = "/stls/pqc/handshake",
         provider_name: str = "pqc",
         arqit_client_configs: Optional[dict[str, str]] = None,
+        http_timeout: Union[httpx.Timeout, float, int, None] = None,
     ) -> None:
         self.client_id = client_id
         self._handshake_path = handshake_path
@@ -269,7 +329,9 @@ class SecureSessionManager:
         # below) and its own {base_url: config_path} map.
         self._arqit_client_configs = arqit_client_configs or {}
         self._owns_http = httpx_client is None
-        self._http = httpx_client or httpx.AsyncClient()
+        self._http = httpx_client or httpx.AsyncClient(
+            timeout=_resolve_http_timeout(http_timeout)
+        )
         self._sessions: dict[str, SecureA2ATransportAdapter] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -830,8 +892,21 @@ class ContextualSecureRemoteA2aAgent:
                             STLSHttpxTransport's IdentityChallengeHandler
                             docstring. None (default) = disabled, no
                             behavior change.
-        **kwargs:           other RemoteA2aAgent parameters (timeout,
-                            description, etc.) — do NOT pass httpx_client:
+        http_timeout:       timeout of the internal httpx client used for
+                            agent-card resolution and the encrypted A2A
+                            traffic, and of the handshake client of the
+                            dedicated SecureSessionManager (when
+                            session_manager is None): float (seconds) or
+                            httpx.Timeout. If None, uses STLS_HTTP_TIMEOUT /
+                            STLS_HTTP_CONNECT_TIMEOUT from the environment,
+                            else 60s / 15s connect (httpx's own default of
+                            5s is too short for scale-to-zero targets).
+                            If you pass your own session_manager, its
+                            handshake timeout is set on that manager.
+        **kwargs:           other RemoteA2aAgent parameters (description,
+                            etc.; note that RemoteA2aAgent's own timeout=
+                            has no effect on the HTTP client built here,
+                            use http_timeout= instead) — do NOT pass httpx_client:
                             this class builds it internally with the
                             STLSHttpxTransport injected.
 
@@ -854,6 +929,7 @@ class ContextualSecureRemoteA2aAgent:
         provider_name: Optional[str] = None,
         extra_headers: Optional[dict[str, str]] = None,
         identity_challenge_handler: Optional[IdentityChallengeHandler] = None,
+        http_timeout: Union[httpx.Timeout, float, int, None] = None,
         **kwargs: Any,
     ) -> Any:
         if "httpx_client" in kwargs:
@@ -897,14 +973,16 @@ class ContextualSecureRemoteA2aAgent:
         else:
             final_provider = _stls_provider
 
+        _timeout = _resolve_http_timeout(http_timeout)
         _manager = session_manager or SecureSessionManager(
             client_id=name, provider_name=provider_name or "pqc",
+            http_timeout=_timeout,
         )
         _transport = STLSHttpxTransport(
             _manager, extra_headers=extra_headers,
             identity_challenge_handler=identity_challenge_handler,
         )
-        _httpx_client = httpx.AsyncClient(transport=_transport)
+        _httpx_client = httpx.AsyncClient(transport=_transport, timeout=_timeout)
 
         instance = RemoteA2aAgent(
             name=name,

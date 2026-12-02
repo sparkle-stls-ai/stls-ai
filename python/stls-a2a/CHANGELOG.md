@@ -7,6 +7,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.16] — 2026-12-02
+
+### Fixed
+- `ContextualSecureRemoteA2aAgent` / `SecureSessionManager`: the internal HTTP
+  clients used httpx's 5s default timeout, causing
+  "503 Network communication error" when a remote agent was cold-starting
+  (e.g. Cloud Run scaled to zero). Default is now 60s (connect 15s).
+
+### Added
+- `http_timeout` argument on `ContextualSecureRemoteA2aAgent` and
+  `SecureSessionManager` (float seconds or `httpx.Timeout`).
+- `STLS_HTTP_TIMEOUT` and `STLS_HTTP_CONNECT_TIMEOUT` environment variables
+  to set the default timeouts per process.
+
+### Changed
+- Default HTTP timeout for these clients raised from 5s to 60s (connect 15s).
+  Callers who relied on failing fast must lower `STLS_HTTP_TIMEOUT` or pass
+  `http_timeout=`.
+
 ## [0.1.15] — 2026-11-28
 
 ### Added

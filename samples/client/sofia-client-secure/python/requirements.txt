@@ -17,4 +17,4 @@ stls_a2a[pqc]>=0.1.14
 # the coordinator, see samples/server/sofia-admin's server/coordinator/
 # server.py with REQUIRE_IDENTITY_PRESENTATION=true). Off by default —
 # see .env.example's own identity section.
-stls_identity>=0.1.7
+stls_identity>=0.1.8
