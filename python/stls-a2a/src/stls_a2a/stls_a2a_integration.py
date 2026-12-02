@@ -150,6 +150,39 @@ challenge, is what stays valid for the rest of the session.
 SSE_HEARTBEAT_SECONDS: float = float(os.getenv("STLS_SSE_HEARTBEAT_SECONDS", "15"))
 """Interval in seconds between SSE keep-alives. 0 disables the heartbeat."""
 
+
+# ── Client-side HTTP timeouts of SecureA2ATransportAdapter ───────────────────
+# Both can be set from the environment, no code change or rebuild needed:
+#   STLS_A2A_REQUEST_TIMEOUT  read/write/pool timeout (seconds) of the
+#                             non-streaming encrypted request
+#                             (send_secure_message). Default 120. It used to
+#                             be a hard-coded 30s: a remote agent that needs
+#                             longer (LLM + tools) made the caller fail with
+#                             "Client Request timed out".
+#   STLS_A2A_STREAM_TIMEOUT   max silence (seconds) between two SSE events in
+#                             stream_secure_message. Default 300.
+# Invalid or non-positive values fall back to the default.
+def _env_positive_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+        if value <= 0:
+            raise ValueError("must be > 0")
+        return value
+    except ValueError:
+        logger.warning(
+            "Invalid %s=%r (expected a positive number of seconds) — using %s",
+            name, raw, default,
+        )
+        return default
+
+
+A2A_REQUEST_TIMEOUT_SECONDS: float = _env_positive_float("STLS_A2A_REQUEST_TIMEOUT", 120.0)
+A2A_STREAM_TIMEOUT_SECONDS: float = _env_positive_float("STLS_A2A_STREAM_TIMEOUT", 300.0)
+_A2A_CONNECT_TIMEOUT_SECONDS: float = 15.0
+
 SSE_KEEPALIVE_LINE: str = ": keep-alive\n\n"
 """SSE comment line emitted as heartbeat (spec §9.2.6 — ignored by clients)."""
 
@@ -367,7 +400,12 @@ class SecureA2ATransportAdapter:
         """Shared setup between __init__ and from_transport()."""
         self.base_url = base_url.rstrip('/')
         self.session_id = str(session_id)
-        self.client = httpx.AsyncClient(timeout=30.0)
+        self.client = httpx.AsyncClient(
+            timeout=httpx.Timeout(
+                A2A_REQUEST_TIMEOUT_SECONDS,
+                connect=min(_A2A_CONNECT_TIMEOUT_SECONDS, A2A_REQUEST_TIMEOUT_SECONDS),
+            )
+        )
         # handles the case where secure-a2a is already present in the url
         _b = self.base_url
         self._secure_url = _b if _b.endswith("/secure-a2a") else f"{_b}/secure-a2a"
@@ -398,7 +436,7 @@ class SecureA2ATransportAdapter:
     async def stream_secure_message(
         self,
         message: Dict[str, Any],
-        stream_timeout: float = 300.0,
+        stream_timeout: Optional[float] = None,
         extra_headers: Optional[Dict[str, str]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """
@@ -451,7 +489,8 @@ class SecureA2ATransportAdapter:
         Args:
             message:        JSON-RPC dict with method, params, id.
             stream_timeout: read timeout in seconds between one SSE event
-                            and the next (default 300s). With server v0.1.4+
+                            and the next. If None, uses STLS_A2A_STREAM_TIMEOUT
+                            from the environment (default 300s). With server v0.1.4+
                             emitting keep-alive every STLS_SSE_HEARTBEAT_SECONDS,
                             this timeout only fires if the server is really
                             dead. connect/write/pool stay at short values.
@@ -470,8 +509,11 @@ class SecureA2ATransportAdapter:
         # Structured timeout: the high value only applies to the read between chunks
         # (potentially long stream); connect/write/pool fail quickly
         # if the server is unreachable.
+        if stream_timeout is None:
+            stream_timeout = A2A_STREAM_TIMEOUT_SECONDS
         _sse_timeout = httpx.Timeout(
-            connect=10.0, read=stream_timeout, write=30.0, pool=10.0,
+            connect=_A2A_CONNECT_TIMEOUT_SECONDS, read=stream_timeout,
+            write=30.0, pool=10.0,
         )
         async with httpx.AsyncClient(timeout=_sse_timeout) as sse_client:
             async with sse_client.stream(
@@ -1975,7 +2017,12 @@ async def create_pqc_a2a_transport(
     url = base_url.rstrip("/") + handshake_path
 
     owns_client = httpx_client is None
-    _http = httpx_client or httpx.AsyncClient()
+    _http = httpx_client or httpx.AsyncClient(
+        timeout=httpx.Timeout(
+            A2A_REQUEST_TIMEOUT_SECONDS,
+            connect=min(_A2A_CONNECT_TIMEOUT_SECONDS, A2A_REQUEST_TIMEOUT_SECONDS),
+        )
+    )
     try:
         resp = await _http.post(url, json=req.model_dump())
     except httpx.HTTPError as exc:

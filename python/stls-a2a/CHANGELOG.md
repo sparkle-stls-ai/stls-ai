@@ -7,6 +7,31 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.17] — 2026-12-02
+
+### Fixed
+- `SecureA2ATransportAdapter`: the client used for non-streaming encrypted
+  requests had a hard-coded 30s timeout, so a remote agent needing longer
+  (LLM + tools, or a cold start) made the caller fail with
+  "A2A request failed: Timeout Error: Client Request timed out".
+  Default is now 120s (connect 15s).
+- Standalone PQC handshake helper: when no `httpx_client` is passed it no
+  longer falls back to httpx's 5s default; it uses the same timeout as above.
+
+### Added
+- `STLS_A2A_REQUEST_TIMEOUT` environment variable (seconds, default 120):
+  read/write/pool timeout of the encrypted non-streaming request.
+- `STLS_A2A_STREAM_TIMEOUT` environment variable (seconds, default 300):
+  maximum silence between two SSE events in `stream_secure_message`.
+  Invalid or non-positive values fall back to the default with a warning.
+
+### Changed
+- `stream_secure_message(stream_timeout=...)` now defaults to `None`, meaning
+  "use `STLS_A2A_STREAM_TIMEOUT`". Passing an explicit value behaves as before.
+- Connect timeout of the SSE client raised from 10s to 15s.
+- Callers who relied on the previous 30s limit to fail fast must lower
+  `STLS_A2A_REQUEST_TIMEOUT`.
+
 ## [0.1.16] — 2026-12-02
 
 ### Fixed
