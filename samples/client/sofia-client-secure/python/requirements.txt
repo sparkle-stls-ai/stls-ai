@@ -10,7 +10,14 @@ redis>=5.0.0
 # liboqs-python is a ctypes wrapper: it MUST match the liboqs C library
 # version baked into the image (see ARG LIBOQS_VERSION in the Dockerfile).
 # A version mismatch causes AttributeError at runtime, not at install time.
-stls_a2a[pqc]>=0.1.14
+#
+# Floor raised to 0.1.18: fixes the "introduce yourself" first message
+# failing outright with a 503 when the target agent is a Cloud Run
+# instance still scaling up from zero — send_secure_message/
+# stream_secure_message/create_pqc_a2a_transport now retry a transient
+# connect error or a 502/503/504 (see stls_a2a's CHANGELOG 0.1.18 and
+# stls_core's 0.1.12, which it depends on for the shared retry policy).
+stls_a2a[pqc]>=0.1.18
 
 # Identity presentation (issue #42 follow-up): lets this service present
 # its own DID/Verifiable Credential to an agent that requires it (e.g.

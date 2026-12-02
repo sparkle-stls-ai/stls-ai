@@ -28,6 +28,7 @@ import {
   verifyPqcHandshakeProof,
 } from "./handshake-pqc.js";
 import { KeyProviderClientPQC, KeySessionProviderPQC } from "./providers/pqc.js";
+import { requestWithRetry } from "./http-retry.js";
 
 /** Structurally identical to @modelcontextprotocol/sdk's FetchLike — kept local so stls-core has no dependency on it. */
 export type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
@@ -105,11 +106,15 @@ export async function performClientHandshake(
 
   let response: Response;
   try {
-    response = await doFetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(request),
-    });
+    response = await requestWithRetry(
+      () =>
+        doFetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(request),
+        }),
+      { operation: "performClientHandshake" },
+    );
   } catch (exc) {
     throw new StlsHandshakeFailed(`Handshake HTTP request failed against ${url}: ${(exc as Error).message}`);
   }
@@ -178,11 +183,15 @@ export async function performPqcClientHandshake(
     const url = baseUrl.replace(/\/$/, "") + handshakePath;
     let response: Response;
     try {
-      response = await doFetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(request),
-      });
+      response = await requestWithRetry(
+        () =>
+          doFetch(url, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(request),
+          }),
+        { operation: "performPqcClientHandshake" },
+      );
     } catch (exc) {
       throw new StlsHandshakeFailed(`PQC handshake HTTP request failed against ${url}: ${(exc as Error).message}`);
     }

@@ -395,6 +395,18 @@ KEY_PROVIDER_NAME=base            # also read by the Python sidecar: "base" | "a
 # python/stls-core/src/stls_core/providers/stls_core_providers_keystore.py.
 ARQIT_PY_DEVICE_ROLE=owner        # "owner" (default) | "consumer" — consumer requires KEY_STORE_BACKEND=redis
 ARQIT_PY_OWNER_LOCK_TTL=60        # seconds; device-level owner-lock TTL, SERVER role only renews it
+
+# HTTP retry for performClientHandshake()/performPqcClientHandshake() —
+# used for every key provider (base/arqit_py/pqc). Retries only a
+# transient infrastructure failure (thrown connection error, or an HTTP
+# 502/503/504 — a target still cold-starting, e.g. Cloud Run scaled to
+# zero); never a 4xx or any other 5xx. Mirrors python/stls-core's own
+# stls_core_http_retry.py (same env vars, same policy). Does NOT cover
+# the Arqit sidecar RPC (ARQIT_SIDECAR_SOCKET* above) — that's a local
+# Unix-socket call to a process on the same host, not a cold-starting
+# remote target, and has no retry of its own either way.
+STLS_HTTP_RETRY_ATTEMPTS=2               # extra attempts after the first; 0 disables retrying
+STLS_HTTP_RETRY_BACKOFF_SECONDS=1.0      # linear backoff unit: Nth retry waits N * this many seconds
 ```
 
 ## Testing
