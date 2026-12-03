@@ -7,6 +7,36 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.19] — 2026-12-03
+
+### Fixed
+- Real production symptom: an agent configured with
+  `enable_plain_endpoint=False` (no cleartext channel exposed at all)
+  could not be reached from `ContextualSecureRemoteA2aAgent` /
+  google-adk's `RemoteA2aAgent`. Card resolution failed at the client
+  with a pydantic error ("Field required: url") before the encrypted
+  transport ever got a chance to run — the official a2a-sdk's
+  client-side `AgentCard` model treats `url` as REQUIRED, but
+  `create_secure_a2a_endpoint()` omitted it entirely whenever
+  `enable_plain_endpoint=False`, since `to_dict()` drops `None` fields.
+  Calling the same agent from `sofia-client-secure` worked fine — that
+  path never resolves the card through the a2a-sdk's own model, so the
+  missing field went unnoticed until a google-adk-based caller
+  (`sofia-coordinator`) hit it in production.
+- `AgentCard.url` is now ALWAYS populated with the conventional
+  plain-style path (e.g. `.../agents/foo/a2a`), even when no plain
+  route is mounted for it. `STLSHttpxTransport` already derives its
+  routing from this exact convention (see `_base_url_of()` in
+  `stls_a2a_secure_remote.py`) and always reroutes to `secure_url`
+  instead of dialing it — so no client of this library ever actually
+  sends a request there in the clear. A non-STLS-aware client that
+  tries the URL directly still gets a 404: the route itself is
+  registered only when `enable_plain_endpoint=True`, unchanged. The PG
+  agent registry's `plain_url` field (used for external
+  dashboards/health-checks, which DO expect a reachable URL) keeps
+  reflecting actual reachability — `None` when the plain route isn't
+  mounted — unaffected by this fix.
+
 ## [0.1.18] — 2026-12-02
 
 ### Fixed

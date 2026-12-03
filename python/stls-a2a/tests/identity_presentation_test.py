@@ -448,7 +448,15 @@ async def test_enable_plain_endpoint_false_with_base_url_does_not_crash():
     )
 
     card = app._a2a_agent_registry[path]
-    assert card.url is None
+    # url is now ALWAYS populated with the conventional plain-style path
+    # (even though no plain route is mounted for it — see
+    # create_secure_a2a_endpoint's own comment on `plain_path` vs
+    # `registered_plain_path`): the official a2a-sdk's client-side
+    # AgentCard model requires `url`, and STLSHttpxTransport derives its
+    # routing from this same conventional path regardless. The original
+    # crash this test guards against (base_url + None) is still covered,
+    # since that was a TypeError at this call, not a None-url assertion.
+    assert card.url == "http://localhost:9999/agents/no-plain/a2a"
     assert card.secure_url == "http://localhost:9999/agents/no-plain/secure-a2a"
 
 

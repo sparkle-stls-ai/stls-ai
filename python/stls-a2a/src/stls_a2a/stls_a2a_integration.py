@@ -2157,25 +2157,32 @@ def create_secure_a2a_endpoint(
     if not hasattr(app, '_a2a_agent_registry'):
         app._a2a_agent_registry = {}   # path → AgentCard
 
-    plain_path = None
-    if enable_plain_endpoint:
-        plain_path = path.replace("secure-", "") if "secure-" in path else f"{path}-plain"
+    # Conventional plain-style path, ALWAYS computed — even when
+    # enable_plain_endpoint=False and no plain route is actually mounted
+    # below. It feeds AgentCard.url (see to_a2a() call), which the
+    # official a2a-sdk's own AgentCard pydantic model (used client-side
+    # by google-adk's RemoteA2aAgent/ContextualSecureRemoteA2aAgent to
+    # resolve cards from /.well-known/agent-card.json) treats as a
+    # REQUIRED field. Previously, enable_plain_endpoint=False left the
+    # card without `url` at all, which such standard clients reject
+    # outright at card-validation time — before ever reaching the
+    # encrypted transport — even though they never actually dial url in
+    # the clear: STLSHttpxTransport derives base_url from this same
+    # conventional path (see _base_url_of() in stls_a2a_secure_remote.py)
+    # and always reroutes to secure_url instead. The path is never
+    # registered as a real route when enable_plain_endpoint=False (see
+    # `if enable_plain_endpoint:` below), so it 404s for any non-STLS
+    # client that tries it directly — "no plain channel reachable" is
+    # preserved, only the card's `url` field now satisfies the spec.
+    plain_path = path.replace("secure-", "") if "secure-" in path else f"{path}-plain"
+    # Only reflects an ACTUALLY reachable plain endpoint, for the PG
+    # agent registry (dashboards/health-checks may dial this directly).
+    registered_plain_path = plain_path if enable_plain_endpoint else None
 
-    # the absolute url is required for standard clients to work.
-    #
-    # BUGFIX (found while building issue #15's sample, unrelated to
-    # identity): enable_plain_endpoint=False leaves plain_path=None —
-    # `base_url + plain_path if base_url else plain_path` only checked
-    # base_url, so a truthy base_url with plain_path=None evaluated
-    # `base_url + None` and crashed with TypeError before this call
-    # ever returned, for EVERY agent (not just identity-related ones).
-    # to_a2a() already supports url=None (it only requires at least one
-    # of url/secure_url to be set — see its own docstring/guard), so the
-    # fix is to require plain_path too, not just base_url.
     secure_path = path if enable_secure_endpoint else None
     agent_card = to_a2a(
         agent=agent,
-        url=(base_url + plain_path) if (base_url and plain_path) else plain_path,
+        url=(base_url + plain_path) if base_url else plain_path,
         secure_url=(base_url + secure_path) if (base_url and secure_path) else secure_path,
     )
     
@@ -2199,7 +2206,7 @@ def create_secure_a2a_endpoint(
             "agent_id":     _agent_id,
             "agent_name":   _name,
             "base_url":     _effective_base_url,
-            "plain_url":    (_effective_base_url + plain_path) if _effective_base_url and plain_path else plain_path,
+            "plain_url":    (_effective_base_url + registered_plain_path) if _effective_base_url and registered_plain_path else registered_plain_path,
             "secure_url":   (_effective_base_url + secure_path) if _effective_base_url and secure_path else secure_path,
             "framework":    framework,
             "capabilities": agent_card.to_dict() if hasattr(agent_card, "to_dict") else {},

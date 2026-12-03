@@ -130,3 +130,15 @@ async def test_plain_disabled_secure_only():
         # still responds — confirms the route IS registered.
         resp = await client.get("/secure-a2a/capabilities")
         assert resp.status_code == 200
+
+        # Regression: the card must still declare `url` — the official
+        # a2a-sdk's client-side AgentCard model (used by google-adk's
+        # RemoteA2aAgent/ContextualSecureRemoteA2aAgent to resolve cards
+        # from /.well-known/agent-card.json) treats it as REQUIRED and
+        # hard-fails card resolution without it, even though no client
+        # actually dials it in the clear (STLSHttpxTransport always
+        # reroutes to secure_url). The path itself still 404s (asserted
+        # above): only the card's `url` field changes.
+        card = (await client.get("/.well-known/agent-card.json")).json()
+        assert card.get("url"), "AgentCard.url must be set even with enable_plain_endpoint=False"
+        assert card.get("secureUrl")
