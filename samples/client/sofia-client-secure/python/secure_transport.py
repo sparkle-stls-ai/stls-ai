@@ -81,7 +81,7 @@ from urllib.parse import urlparse
 import redis.asyncio as redis
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -474,6 +474,49 @@ async def _get_session(session_id: str) -> KeySession:
     return session
 
 
+# ── Bounded retry for cold-starting agents ─────────────────────────────────────
+# Only failures where the agent cannot have processed the request are retried:
+# HTTP 503 and "could not connect". Anything else (502, 504, 500, 4xx, timeouts,
+# errors after the first stream chunk) is surfaced at once, so a message is
+# never executed twice. Capped both in number and in time.
+
+RETRY_DELAYS_S = (1.0, 2.0, 4.0, 8.0)
+RETRY_BUDGET_S = 30.0
+
+
+def _is_retryable(exc: BaseException | None) -> bool:
+    while exc is not None:
+        if isinstance(exc, httpx.ConnectError):
+            return True
+        if isinstance(exc, httpx.HTTPStatusError):
+            return exc.response.status_code == 503
+        # stls_a2a reports a rejected PQC handshake only through the message.
+        if str(exc).startswith("PQC handshake rejected") and "(status=503)" in str(exc):
+            return True
+        exc = exc.__cause__
+    return False
+
+
+async def _call_with_retry(call, request: Request, deadline: float, label: str):
+    """Awaits call(), retrying as described above until deadline (time.monotonic)."""
+    attempt = 0
+    while True:
+        try:
+            return await call()
+        except Exception as exc:
+            if attempt >= len(RETRY_DELAYS_S) or not _is_retryable(exc):
+                raise
+            delay = RETRY_DELAYS_S[attempt]
+            if time.monotonic() + delay >= deadline:
+                raise
+            attempt += 1
+            logger.warning("%s retry %d/%d in %.0fs: %s", label, attempt, len(RETRY_DELAYS_S), delay, exc)
+            await asyncio.sleep(delay)
+            if await request.is_disconnected():
+                logger.info("%s retry abandoned: caller disconnected", label)
+                raise
+
+
 # ── FastAPI app ────────────────────────────────────────────────────────────────
 
 @asynccontextmanager
@@ -559,15 +602,19 @@ async def secure_heartbeat(req: HeartbeatRequest) -> dict[str, Any]:
 
 
 @app.post("/secure/send")
-async def secure_send(req: SecureCallRequest) -> dict[str, Any]:
+async def secure_send(req: SecureCallRequest, request: Request) -> dict[str, Any]:
     """Non-streaming secure call. Returns the full jsonrpc response envelope."""
     logger.info("secure_send  session_id=%s  url=%s  method=%s", req.session_id, req.url, req.payload.get("method"))
     session = await _get_session(req.session_id)
+    deadline = time.monotonic() + RETRY_BUDGET_S
 
     # PQC: run the KEM handshake on the first call (lazy)
     if _KEY_PROVIDER == "pqc" and not session.is_ready:
         try:
-            session = await _ensure_pqc_session(req.session_id, req.url, session)
+            session = await _call_with_retry(
+                lambda: _ensure_pqc_session(req.session_id, req.url, session),
+                request, deadline, f"pqc_handshake session_id={req.session_id}",
+            )
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -582,7 +629,10 @@ async def secure_send(req: SecureCallRequest) -> dict[str, Any]:
 
     try:
         safe_payload = {**req.payload, "id": 1}
-        response: dict[str, Any] = await _send_with_identity_retry(_build_adapter, safe_payload, extra_headers)
+        response: dict[str, Any] = await _call_with_retry(
+            lambda: _send_with_identity_retry(_build_adapter, safe_payload, extra_headers),
+            request, deadline, f"secure_send session_id={req.session_id}",
+        )
         if response.get("error"):
             raise HTTPException(status_code=502, detail=str(response["error"]))
         return response
@@ -594,18 +644,22 @@ async def secure_send(req: SecureCallRequest) -> dict[str, Any]:
 
 
 @app.post("/secure/stream")
-async def secure_stream(req: SecureCallRequest) -> StreamingResponse:
+async def secure_stream(req: SecureCallRequest, request: Request) -> StreamingResponse:
     """
     True streaming secure call — relays each SSE event as it arrives.
     Each chunk is translated into an A2A-compatible SSE data line.
     """
     logger.info("secure_stream  session_id=%s  url=%s  method=%s", req.session_id, req.url, req.payload.get("method"))
     session = await _get_session(req.session_id)
+    deadline = time.monotonic() + RETRY_BUDGET_S
 
     # PQC: run the KEM handshake on the first call (lazy)
     if _KEY_PROVIDER == "pqc" and not session.is_ready:
         try:
-            session = await _ensure_pqc_session(req.session_id, req.url, session)
+            session = await _call_with_retry(
+                lambda: _ensure_pqc_session(req.session_id, req.url, session),
+                request, deadline, f"pqc_handshake session_id={req.session_id}",
+            )
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -618,12 +672,31 @@ async def secure_stream(req: SecureCallRequest) -> StreamingResponse:
             base_url=req.url,
         )
 
+    async def _open_stream(payload: dict[str, Any]):
+        # The connection to the agent opens on the first chunk: retrying is safe
+        # only up to there.
+        agen = _stream_with_identity_retry(_build_adapter, payload, 180.0, extra_headers)
+        try:
+            return agen, [await agen.__anext__()]
+        except StopAsyncIteration:
+            return agen, []
+
+    async def _chunks(payload: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
+        agen, first = await _call_with_retry(
+            lambda: _open_stream(payload),
+            request, deadline, f"secure_stream session_id={req.session_id}",
+        )
+        for chunk in first:
+            yield chunk
+        async for chunk in agen:
+            yield chunk
+
     async def _generate() -> AsyncGenerator[str, None]:
         safe_payload = {**req.payload, "id": 1}
         req_id: Any = req.payload.get("id", "1")
 
         try:
-            async for chunk in _stream_with_identity_retry(_build_adapter, safe_payload, 180.0, extra_headers):
+            async for chunk in _chunks(safe_payload):
                 event = chunk.get("event", "")
 
                 if event == "error":

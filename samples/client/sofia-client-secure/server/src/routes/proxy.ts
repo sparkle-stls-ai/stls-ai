@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { setTimeout as sleep } from 'timers/promises';
 import { pool } from '../db';
 import { requireAuth } from '../middleware/requireAuth';
 import { requireDebugMode, assertSafeDebugUrl } from '../middleware/requireDebugMode';
@@ -16,8 +17,26 @@ const router = Router();
 interface RpcCacheEntry { rpcUrl: string; cachedAt: number }
 const rpcUrlCache = new Map<string, RpcCacheEntry>();
 const RPC_CACHE_TTL_MS = 5 * 60 * 1000;
+const RPC_CARD_TIMEOUT_MS = 5_000;
+const RPC_CARD_ROUNDS = 2;
+const RPC_CARD_ROUND_DELAY_MS = 1_000;
+const CARD_TIMEOUT_MS = 10_000;
+const CARD_PATHS = ['/.well-known/agent.json', '/.well-known/agent-card.json'];
 
-async function resolveRpcUrl(baseUrl: string, apiKey: string | null): Promise<string> {
+// Statuses (besides network errors and timeouts) that mean "not ready yet",
+// as opposed to "this agent has no card".
+const isTransientStatus = (status: number) => status >= 500 || status === 429;
+
+// Controller that fires when the client goes away, so that pending agent calls
+// and retry waits stop immediately.
+function abortOnClientClose(res: Response): AbortController {
+  const controller = new AbortController();
+  res.on('close', () => controller.abort());
+  if (res.destroyed) controller.abort();
+  return controller;
+}
+
+async function resolveRpcUrl(baseUrl: string, apiKey: string | null, signal: AbortSignal): Promise<string> {
   const cached = rpcUrlCache.get(baseUrl);
   if (cached && Date.now() - cached.cachedAt < RPC_CACHE_TTL_MS) {
     return cached.rpcUrl;
@@ -27,27 +46,43 @@ async function resolveRpcUrl(baseUrl: string, apiKey: string | null): Promise<st
   const headers: Record<string, string> = {};
   if (apiKey) headers['X-API-Key'] = apiKey;
 
-  for (const path of ['/.well-known/agent.json', '/.well-known/agent-card.json']) {
-    try {
-      const r = await fetch(`${base}${path}`, { headers, signal: AbortSignal.timeout(5000) });
-      if (r.ok) {
-        const card = await r.json() as Record<string, unknown>;
-        // Prefer secureUrl (secure transport endpoint) over the plain url.
-        const rpcUrl = (card['secureUrl'] as string | undefined)
-          ?? (card['url'] as string | undefined)
-          ?? baseUrl;
-        // Log-only: the card decides where requests (and the X-API-Key) go.
-        try {
-          if (new URL(rpcUrl).host !== new URL(baseUrl).host) {
-            console.warn(`[proxy] agent card url host differs from configured url: configured=${new URL(baseUrl).host} card=${new URL(rpcUrl).host}`);
-          }
-        } catch { /* unparsable URL — nothing to compare */ }
-        rpcUrlCache.set(baseUrl, { rpcUrl, cachedAt: Date.now() });
-        return rpcUrl;
+  // A second round only if the first one failed in a way that may be temporary.
+  for (let round = 1; round <= RPC_CARD_ROUNDS; round++) {
+    let transient = false;
+    for (const path of CARD_PATHS) {
+      if (signal.aborted) throw new Error('Request aborted');
+      const attempt = new AbortController();
+      const abortAttempt = () => attempt.abort();
+      const timer = setTimeout(abortAttempt, RPC_CARD_TIMEOUT_MS);
+      signal.addEventListener('abort', abortAttempt, { once: true });
+      try {
+        const r = await fetch(`${base}${path}`, { headers, signal: attempt.signal });
+        if (r.ok) {
+          const card = await r.json() as Record<string, unknown>;
+          // Prefer secureUrl (secure transport endpoint) over the plain url.
+          const rpcUrl = (card['secureUrl'] as string | undefined)
+            ?? (card['url'] as string | undefined)
+            ?? baseUrl;
+          // Log-only: the card decides where requests (and the X-API-Key) go.
+          try {
+            if (new URL(rpcUrl).host !== new URL(baseUrl).host) {
+              console.warn(`[proxy] agent card url host differs from configured url: configured=${new URL(baseUrl).host} card=${new URL(rpcUrl).host}`);
+            }
+          } catch { /* unparsable URL — nothing to compare */ }
+          rpcUrlCache.set(baseUrl, { rpcUrl, cachedAt: Date.now() });
+          return rpcUrl;
+        }
+        if (isTransientStatus(r.status)) transient = true;
+      } catch {
+        // agent card not available — fall through to next path or fallback
+        transient = true;
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', abortAttempt);
       }
-    } catch {
-      // agent card not available — fall through to next path or fallback
     }
+    if (!transient || round === RPC_CARD_ROUNDS) break;
+    await sleep(RPC_CARD_ROUND_DELAY_MS, undefined, { signal });
   }
 
   // Agent card not found: use the base URL as-is but do NOT cache — the agent
@@ -375,6 +410,8 @@ router.post('/send', requireAuth, async (req: Request, res: Response): Promise<v
     return;
   }
 
+  const controller = abortOnClientClose(res);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const agent = await resolveAgent(agentName, req);
     if (!agent) {
@@ -382,14 +419,19 @@ router.post('/send', requireAuth, async (req: Request, res: Response): Promise<v
       return;
     }
 
-    const rpcUrl = await resolveRpcUrl(agent.url, agent.apiKey);
+    const rpcUrl = await resolveRpcUrl(agent.url, agent.apiKey, controller.signal);
     const enriched = injectMetadata(payload, req.session.userId, agent.profile, agent.appName);
 
+    timer = setTimeout(() => {
+      const err = new Error('Agent did not respond in time');
+      err.name = 'TimeoutError';
+      controller.abort(err);
+    }, 180_000);
     const upstream = await fetch(`${config.SECURE_TRANSPORT_URL}/secure/send`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id: sessionId, url: rpcUrl, payload: enriched, api_key: agent.apiKey }),
-      signal: AbortSignal.timeout(180_000),
+      signal: controller.signal,
     });
 
     const body = await upstream.json() as Record<string, unknown>;
@@ -399,11 +441,14 @@ router.post('/send', requireAuth, async (req: Request, res: Response): Promise<v
     }
     res.json(body);
   } catch (err) {
+    if (res.destroyed) return; // client gone — nobody to answer
     console.error('[proxy] send error:', err);
-    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+    const isTimeout = (controller.signal.reason as Error | undefined)?.name === 'TimeoutError';
     res.status(isTimeout ? 504 : 502).json({
       error: isTimeout ? 'Agent did not respond in time' : err instanceof Error ? err.message : 'Upstream error',
     });
+  } finally {
+    clearTimeout(timer);
   }
 });
 
@@ -426,6 +471,8 @@ router.post('/stream', requireAuth, async (req: Request, res: Response): Promise
     return;
   }
 
+  // Shared by client disconnect, fetch and watchdogs.
+  const controller = abortOnClientClose(res);
   try {
     const agent = await resolveAgent(agentName, req);
     if (!agent) {
@@ -433,13 +480,12 @@ router.post('/stream', requireAuth, async (req: Request, res: Response): Promise
       return;
     }
 
-    const rpcUrl = await resolveRpcUrl(agent.url, agent.apiKey);
+    const rpcUrl = await resolveRpcUrl(agent.url, agent.apiKey, controller.signal);
     const enriched = injectMetadata(payload, req.session.userId, agent.profile, agent.appName);
 
     const CONNECT_TIMEOUT_MS = 180_000;
     const NO_DATA_TIMEOUT_MS = 180_000;
 
-    const controller = new AbortController();
     const connectTimer = setTimeout(
       () => controller.abort(new Error('Secure transport connection timeout')),
       CONNECT_TIMEOUT_MS,
@@ -496,7 +542,6 @@ router.post('/stream', requireAuth, async (req: Request, res: Response): Promise
     // res (not req): since Node 16 the request's 'close' fires once the body has
     // been read, so a listener added here never saw the client disconnecting.
     res.on('close', () => {
-      controller.abort();
       reader.cancel().catch(() => { /* already finished/errored */ });
       if (!endedNormally) {
         console.warn(`[proxy] stream connection closed early agent=${agentName} elapsed=${elapsedS()}s chunks=${chunkCount} bytes=${bytesForwarded}`);
@@ -521,6 +566,7 @@ router.post('/stream', requireAuth, async (req: Request, res: Response): Promise
       res.end();
     }
   } catch (err) {
+    if (res.destroyed) return; // client gone — nobody to answer
     console.error('[proxy] stream error:', err);
     if (!res.headersSent) {
       const msg = err instanceof Error ? err.message : 'Upstream error';
@@ -555,13 +601,27 @@ router.get('/card', requireAuth, async (req: Request, res: Response): Promise<vo
     const headers: Record<string, string> = {};
     if (agent.apiKey) headers['X-API-Key'] = agent.apiKey;
 
-    for (const path of ['/.well-known/agent.json', '/.well-known/agent-card.json']) {
-      const r = await fetch(`${base}${path}`, { headers });
-      if (r.ok) {
-        const card = await r.json();
-        res.json(card);
-        return;
+    // 404 means "agent is up but has no card" (the UI treats it as connected), so
+    // it must not be returned while the agent is still starting: answer 503 and
+    // let the startup overlay retry.
+    let transient: string | null = null;
+    for (const path of CARD_PATHS) {
+      try {
+        const r = await fetch(`${base}${path}`, { headers, signal: AbortSignal.timeout(CARD_TIMEOUT_MS) });
+        if (r.ok) {
+          const card = await r.json();
+          res.json(card);
+          return;
+        }
+        if (isTransientStatus(r.status)) transient = `status=${r.status}`;
+      } catch (err) {
+        transient = err instanceof Error ? err.message : 'network error';
       }
+    }
+    if (transient) {
+      console.warn(`[proxy] card not ready agent=${agentName} (${transient})`);
+      res.status(503).json({ error: 'Agent not ready' });
+      return;
     }
     res.status(404).json({ error: 'Agent card not found' });
   } catch (err) {

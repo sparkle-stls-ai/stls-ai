@@ -464,12 +464,15 @@ Applies to both `/stream` (production) and `/direct/stream` (debug) routes.
 |---|---|---|
 | `CONNECT_TIMEOUT_MS` | 180 000 ms | Max time to wait for the Python secure transport to open the SSE connection. |
 | `NO_DATA_TIMEOUT_MS` | 180 000 ms | Max silence between consecutive SSE bytes from the Python service. |
-| `AbortSignal.timeout` on `/send` | 180 000 ms | Max time for a non-streaming call to the Python secure transport. |
+| 180 s timer on `/send` | 180 000 ms | Max time for a non-streaming call to the Python secure transport. |
+| `RPC_CARD_TIMEOUT_MS` / `RPC_CARD_ROUNDS` | 5 000 ms / 2 | Per-attempt agent card timeout when resolving the RPC URL; the second round (after 1 s) happens only on 5xx, 429, network error or timeout. |
+| `CARD_TIMEOUT_MS` | 10 000 ms | Per-path timeout of `GET /api/proxy/card`, which answers 503 (UI keeps retrying) while the agent is not ready and 404 only when it has no card. |
 
 ### Python secure transport — `python/secure_transport.py`
 | Parameter | Value | Purpose |
 |---|---|---|
 | `stream_timeout` | 180.0 s | Passed to `adapter.stream_secure_message()` — max time the adapter waits for the upstream agent to complete the secure streaming call. |
+| `RETRY_DELAYS_S` / `RETRY_BUDGET_S` | 1, 2, 4, 8 s / 30 s | Agent retry, only on HTTP 503 or failure to connect, before the first stream chunk (PQC handshake included). Never on 502/504/500/4xx, timeouts or later errors. Abandoned if the caller disconnects. |
 | `SESSION_CACHE_TTL` | 3600 s (env-configurable) | Key-session idle TTL, sliding window. Same name/default as the server-side `stls_core.SessionCacheFactory`. Enforced natively (Redis `EXPIRE`/`GETEX`, or an in-process check on the `memory` backend) — no separate cleanup sweep/interval. |
 
 ### Agent calls (frontend — debug mode) — `src/api/client.ts`
