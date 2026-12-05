@@ -22,7 +22,7 @@ each one.
 | `sofia_api_keys_agent` | API key lifecycle: create, revoke, update scopes, usage stats | `8012` | `/agents/sofia-api-keys/secure-a2a` |
 | `sofia_redis_agent` | Redis internals: A2A task store, STLS session cache, API key cache, revocation set | `8013` | `/agents/sofia-redis/secure-a2a` |
 | `sofia_identity_agent` | W3C DID/Verifiable Credential identities: bootstrap/issue/revoke, trust anchors, delegation checks | `8014` | `/agents/sofia-identity/secure-a2a` |
-| `sofia_grantor_agent` | Issues real delegations (Operational Credentials) under its own Grantor identity — issue #51 | `8016` | `/agents/sofia-grantor/secure-a2a` |
+| `sofia_grantor_agent` | Issues real delegations (Operational Credentials) under its own Grantor identity — issue #51 | `8015` | `/agents/sofia-grantor/secure-a2a` |
 
 Each agent is its own process with its own `server.py`, `.env`, and
 PostgreSQL-backed API key manager (`create_secure_a2a_endpoint` +
@@ -69,7 +69,7 @@ flowchart TB
         KEYS["sofia_api_keys_agent\nContextualSecureRemoteA2aAgent\n+ X-API-Key header + STLS encrypted session (PQC)\n+ identity_verifier (issue #80, off by default)\n:8012  /agents/sofia-api-keys/secure-a2a\ntools_keys_mgmt.py → API keys (PG+Redis)"]
         RED["sofia_redis_agent\nContextualSecureRemoteA2aAgent\n+ X-API-Key header + STLS encrypted session (PQC)\n+ identity_verifier (issue #80, off by default)\n:8013  /agents/sofia-redis/secure-a2a\ntools_redis.py → TaskStore (Redis)\n→ STLS session cache (Redis)\n→ key cache / revocation SET (Redis)"]
         ID["sofia_identity_agent\nContextualSecureRemoteA2aAgent\n+ X-API-Key header + STLS encrypted session (PQC)\n+ identity_verifier (issue #45)\n:8014  /agents/sofia-identity/secure-a2a\ntools_identity.py → DID/VC (PG+Redis)"]
-        GRANT["sofia_grantor_agent (issue #51)\nContextualSecureRemoteA2aAgent\n+ X-API-Key header + STLS encrypted session (PQC)\n+ identity_verifier (issue #80, off by default)\n:8016  /agents/sofia-grantor/secure-a2a\ntools_delegation.py → load_delegation_manager()\n→ keystore + credential cache (Redis, SHARED with ID)"]
+        GRANT["sofia_grantor_agent (issue #51)\nContextualSecureRemoteA2aAgent\n+ X-API-Key header + STLS encrypted session (PQC)\n+ identity_verifier (issue #80, off by default)\n:8015  /agents/sofia-grantor/secure-a2a\ntools_delegation.py → load_delegation_manager()\n→ keystore + credential cache (Redis, SHARED with ID)"]
     end
 
     BRIDGE["identity_bridge\n:8000  GET /identity/status-list\n(separate process, must be running\nfor ID's own revocation checks)"]
@@ -185,6 +185,15 @@ protection in transit.
 
 ## Running locally
 
+> **Shortcut**: `bash scripts/dev-all.sh` starts all eight processes in
+> this sample (the five below, plus `identity_bridge`,
+> `identity_trust_registry`, and `grantor_agent`) together in one
+> terminal; `bash scripts/stop-all.sh` stops them. See
+> [`scripts/README.md`](scripts/README.md) for the full breakdown
+> (ports, env files, startup order, prerequisites). The manual
+> step-by-step below still applies — the script is just a shortcut
+> that runs the same commands.
+
 Start the five sub-agents first (any order), then the coordinator — each
 reads its peer's URL from its own `.env`:
 
@@ -194,7 +203,7 @@ cd server/monitoring       && python3 server.py   # :8011
 cd server/keys_management  && python3 server.py   # :8012
 cd server/redis            && python3 server.py   # :8013
 cd server/identity_manager && python3 server.py   # :8014
-cd server/grantor_agent    && python3 server.py   # :8016
+cd server/grantor_agent    && python3 server.py   # :8015
 
 # last — it resolves BASE_URL_MONITORING / BASE_URL_API_KEYS / BASE_URL_REDIS /
 # BASE_URL_IDENTITY / BASE_URL_GRANTOR
