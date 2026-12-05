@@ -416,3 +416,75 @@ async def test_identity_presenter_on_challenge_produces_a_fresh_header_each_time
     )
     with pytest.raises(CredentialVerificationError):
         await s.sentinel.verify_presentation_proof(decoded_1, expected_challenge=challenge_2)
+
+
+# ---------------------------------------------------------------------------
+# IdentityPresenter credential freshness (issue #90)
+# ---------------------------------------------------------------------------
+
+def test_identity_presenter_requires_credentials_or_refresh():
+    """Neither credentials nor credential_refresh given — there would be
+    nothing to sign over, this must fail at construction, not on the
+    first on_challenge() call."""
+    keystore = InMemoryIdentityKeystore()
+    signing_key, _, _ = bootstrap_signing_key("x", keystore)
+    with pytest.raises(ValueError, match="credentials or credential_refresh"):
+        IdentityPresenter(
+            holder_did="did:web:x.example:agents:x",
+            holder_signing_key=signing_key,
+            holder_verification_method_id="did:web:x.example:agents:x#key-1",
+        )
+
+
+async def test_identity_presenter_credential_refresh_is_re_invoked_on_every_challenge():
+    """The whole point of issue #90's fix: a presenter built ONCE (as
+    happens at module-import time for agent_coordinator.py's
+    _identity_challenge_handler) must still reflect a credential that
+    changes LATER — never freezing it like a plain `credentials=[...]`
+    snapshot would."""
+    s = await _scenario()
+    calls = []
+
+    def _refresh():
+        calls.append(None)
+        # First call presents the original credential, every call after
+        # that presents a "reissued" one — simulating identity_manager
+        # overwriting the credential cache between two live challenges,
+        # with no presenter rebuild in between.
+        if len(calls) == 1:
+            return [s.grantor_identity_credential]
+        reissued = s.grantor_identity_credential.model_copy(deep=True)
+        reissued.id = "urn:uuid:reissued"
+        return [reissued]
+
+    presenter = IdentityPresenter(
+        holder_did=s.grantor_doc.id, holder_signing_key=s.grantor_key,
+        holder_verification_method_id=s.grantor_vm_id,
+        credential_refresh=_refresh,
+    )
+
+    headers_1 = presenter.on_challenge(str(uuid.uuid4()))
+    headers_2 = presenter.on_challenge(str(uuid.uuid4()))
+
+    (vp1_credential,) = Sentinel.unpack_presentation(
+        VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_1[PRESENTATION_HEADER])))
+    )
+    (vp2_credential,) = Sentinel.unpack_presentation(
+        VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_2[PRESENTATION_HEADER])))
+    )
+    assert vp1_credential.id == s.grantor_identity_credential.id
+    assert vp2_credential.id == "urn:uuid:reissued"
+    assert len(calls) == 2  # refreshed on EVERY call, not just the first
+
+
+async def test_identity_presenter_raises_when_refresh_finds_nothing():
+    """A credential revoked with nothing reissued yet — must fail
+    loudly rather than silently presenting an empty/stale VP."""
+    s = await _scenario()
+    presenter = IdentityPresenter(
+        holder_did=s.grantor_doc.id, holder_signing_key=s.grantor_key,
+        holder_verification_method_id=s.grantor_vm_id,
+        credential_refresh=lambda: None,
+    )
+    with pytest.raises(RuntimeError, match="no identity credential available"):
+        presenter.on_challenge(str(uuid.uuid4()))

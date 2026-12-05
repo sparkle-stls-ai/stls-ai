@@ -174,6 +174,94 @@ async def test_load_identity_presenter_full_roundtrip(monkeypatch):
     await sentinel.verify_presentation_proof(vp, expected_challenge=challenge)  # must not raise
 
 
+async def test_load_identity_presenter_picks_up_a_reissued_credential_live(monkeypatch):
+    """issue #90, end-to-end through the REAL IdentityCredentialCacheFactory
+    (NOT monkeypatched to a shared instance, unlike the roundtrip test
+    above) — this is the part that actually proves the memory-backend
+    singleton (stls_id_credential_cache.py) closes the gap: a presenter
+    built ONCE keeps seeing whatever
+    IdentityCredentialCacheFactory.build().get() returns right now,
+    the same way it already would against a real shared Redis, with no
+    presenter rebuild and no process restart in between.
+
+    IdentityKeystoreFactory is still monkeypatched to a shared instance
+    — its own memory-backend non-singleton behavior is a separate,
+    deliberately untouched concern (the signing key never needs to
+    change mid-process for THIS fix; key rotation is issue #42).
+    """
+    monkeypatch.setenv("IDENTITY_CREDENTIAL_CACHE_BACKEND", "memory")
+    keystore = InMemoryIdentityKeystore()
+    monkeypatch.setattr(
+        "stls_identity.stls_id_presentation.IdentityKeystoreFactory.build",
+        staticmethod(lambda: keystore),
+    )
+
+    host = "requestor.example.com"
+    # The REAL factory — no monkeypatching of IdentityCredentialCacheFactory.build
+    # at all here, exactly what agent_coordinator.py/identity_manager
+    # actually call in production.
+    sentinel = await _bootstrap_and_issue(
+        keystore, IdentityCredentialCacheFactory.build(), agent_id="agent-90", host=host,
+    )
+
+    presenter = load_identity_presenter("agent-90", governing_authority_host=host)
+    assert presenter is not None
+
+    import base64
+    import json
+    from stls_identity import VerifiablePresentation
+
+    challenge_1 = "chal-90-a"
+    headers_1 = presenter.on_challenge(challenge_1)
+    vp1 = VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_1["X-STLS-Identity-Presentation"])))
+    await sentinel.verify_presentation_proof(vp1, expected_challenge=challenge_1)
+    (original,) = Sentinel.unpack_presentation(vp1)
+
+    # identity_manager reissues this SAME agent's credential — through
+    # a SEPARATE IdentityCredentialCacheFactory.build() call, exactly
+    # like a different request/process would. No presenter rebuild.
+    reissued = _make_credential(valid_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1))
+    reissued.id = "urn:uuid:reissued-90"
+    IdentityCredentialCacheFactory.build().set("agent-90", reissued)
+
+    challenge_2 = "chal-90-b"
+    headers_2 = presenter.on_challenge(challenge_2)
+    vp2 = VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_2["X-STLS-Identity-Presentation"])))
+    await sentinel.verify_presentation_proof(vp2, expected_challenge=challenge_2)  # holder binding unaffected
+    (refreshed,) = Sentinel.unpack_presentation(vp2)
+
+    assert original.id != reissued.id
+    assert refreshed.id == "urn:uuid:reissued-90"
+
+
+# ---------------------------------------------------------------------------
+# IdentityCredentialCacheFactory memory-backend singleton (issue #90)
+# ---------------------------------------------------------------------------
+
+def test_memory_backend_is_a_singleton_within_the_process(monkeypatch):
+    monkeypatch.setenv("IDENTITY_CREDENTIAL_CACHE_BACKEND", "memory")
+    IdentityCredentialCacheFactory.reset_memory_singleton()
+
+    first = IdentityCredentialCacheFactory.build()
+    second = IdentityCredentialCacheFactory.build()
+    assert first is second
+
+    credential = _make_credential(valid_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1))
+    first.set("agent-x", credential)
+    assert IdentityCredentialCacheFactory.build().get("agent-x") is not None
+
+
+def test_reset_memory_singleton_drops_previously_cached_state(monkeypatch):
+    monkeypatch.setenv("IDENTITY_CREDENTIAL_CACHE_BACKEND", "memory")
+    IdentityCredentialCacheFactory.reset_memory_singleton()
+
+    credential = _make_credential(valid_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1))
+    IdentityCredentialCacheFactory.build().set("agent-x", credential)
+
+    IdentityCredentialCacheFactory.reset_memory_singleton()
+    assert IdentityCredentialCacheFactory.build().get("agent-x") is None
+
+
 # ---------------------------------------------------------------------------
 # identity_challenge_handler_from_env() — the single-env-var wiring
 # ---------------------------------------------------------------------------

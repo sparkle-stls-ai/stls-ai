@@ -9,6 +9,40 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.9] — 2026-12-05
+
+1:1 port of `python/stls-identity` 0.1.9 (issue #90 — stale identity
+credential presentation).
+
+### Fixed
+
+- `IdentityPresenter` (`presentation.ts`): new optional
+  `credentialRefresh` constructor parameter (sync or async), re-invoked
+  on **every** `onChallenge()` call to re-resolve the credential(s) to
+  present, instead of signing over a snapshot frozen at construction
+  time. `onChallenge()` is now `async` (returns
+  `Promise<Record<string, string>>`) — not a breaking change for any
+  real caller: stls-mcp's `identityChallengeHandler` hook already
+  declared and awaited `Record<string, string> | Promise<Record<string, string>>`.
+  Throws if the refresh finds nothing (revoked with nothing reissued
+  yet) rather than silently presenting an empty or stale VP.
+  `credentials` is now optional — at least one of
+  `credentials`/`credentialRefresh` is required.
+- `loadIdentityPresenter()`/`loadDelegationPresenter()` now build their
+  returned presenter with `credentialRefresh` wired to re-read,
+  respectively, `IdentityCredentialCacheFactory`/
+  `OperationalCredentialCacheFactory` on every challenge.
+  `grantorIdentityCredential` is deliberately NOT refreshed in
+  `loadDelegationPresenter()` (unchanged, caller-supplied, by design).
+- **`IdentityCredentialCacheFactory`/`OperationalCredentialCacheFactory`
+  memory backend is now a process-wide singleton**: previously,
+  `build()` for `backend=="memory"` returned a brand-new, empty store
+  on every call, which would have silently defeated the live-refresh
+  fix above. New `resetMemorySingleton()` static method on each
+  factory, test-only.
+- Key ROTATION (not reissue) remains a separate, still-open limitation
+  (issue #42).
+
 ## [0.1.8] — 2026-11-28
 
 1:1 port of `python/stls-identity` 0.1.8 (issue #80 follow-up).

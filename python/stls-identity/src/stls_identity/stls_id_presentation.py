@@ -107,14 +107,38 @@ def attach_identity_presentation_header(vp: VerifiablePresentation) -> dict[str,
 class IdentityPresenter:
     """
     Requestor-side convenience: holds one agent's holder identity
-    (DID, signing key, credential(s) to present) and turns a
-    server-issued challenge into ready-to-send headers.
+    (DID, signing key) and turns a server-issued challenge into
+    ready-to-send headers.
 
     Built to be passed directly as stls-a2a's
     `identity_challenge_handler` (STLSHttpxTransport/
     ContextualSecureRemoteA2aAgent) — `presenter.on_challenge` matches
     that hook's `Callable[[str], dict[str, str]]` shape exactly, so
     stls-a2a never needs to import stls_identity itself.
+
+    CREDENTIAL FRESHNESS (issue #90): pass either `credentials` (a
+    fixed snapshot, signed on every challenge but never re-read after
+    construction) or `credential_refresh` (a zero-arg callable invoked
+    on EVERY on_challenge() call to re-resolve the current
+    credential(s)) — never both. A presenter built once and kept alive
+    for a whole process's lifetime (the common case: loaded at module
+    import time, handed to a long-running agent/transport) MUST use
+    `credential_refresh`, or a credential reissued later keeps being
+    presented in its original, stale form until the process restarts —
+    this is exactly what went wrong for samples/server/sofia-admin's
+    coordinator (`_identity_challenge_handler` in agent_coordinator.py)
+    before this fix: revoking+reissuing the SAME agent's credential
+    required a restart to take effect, even though `on_challenge()`
+    signed a fresh VP (fresh nonce, fresh proof) every time — the
+    credential it signed OVER never changed.
+    `load_identity_presenter()`/`load_delegation_presenter()` below
+    both wire `credential_refresh` by default, mirroring the pattern
+    already proven in production by the Grantor agent's
+    `delegate_to_agent()` (tools_delegation.py): the signing key/DID
+    stay cached for the process lifetime (key ROTATION is the
+    separate, already-deferred issue #42, not fixed here), but the
+    credential content itself is re-read from the credential cache on
+    every single call.
     """
 
     def __init__(
@@ -123,12 +147,16 @@ class IdentityPresenter:
         holder_did: str,
         holder_signing_key: Ed25519PrivateKey,
         holder_verification_method_id: str,
-        credentials: list[NetworkAuthorityCredential | OperationalCredential],
+        credentials: list[NetworkAuthorityCredential | OperationalCredential] | None = None,
+        credential_refresh: Callable[[], list[NetworkAuthorityCredential | OperationalCredential] | None] | None = None,
     ):
+        if credentials is None and credential_refresh is None:
+            raise ValueError("IdentityPresenter requires either credentials or credential_refresh")
         self._holder_did = holder_did
         self._holder_signing_key = holder_signing_key
         self._holder_verification_method_id = holder_verification_method_id
         self._credentials = credentials
+        self._credential_refresh = credential_refresh
 
     def on_challenge(self, challenge: str) -> dict[str, str]:
         """
@@ -136,12 +164,25 @@ class IdentityPresenter:
         (a new one every call — build_verifiable_presentation() never
         reuses a signature across challenges, see its own docstring)
         and returns the header dict ready to merge into a request.
+
+        When built with `credential_refresh` (issue #90), re-resolves
+        the credential(s) to present FROM SCRATCH on every call —
+        raises if they've disappeared entirely (revoked with nothing
+        reissued yet) rather than silently presenting nothing or a
+        stale copy.
         """
+        credentials = self._credential_refresh() if self._credential_refresh is not None else self._credentials
+        if not credentials:
+            raise RuntimeError(
+                f"{self._holder_did!r} has no identity credential available to "
+                "present right now (revoked and not yet reissued?) — cannot "
+                "answer this challenge."
+            )
         vp = build_verifiable_presentation(
             holder_did=self._holder_did,
             holder_signing_key=self._holder_signing_key,
             holder_verification_method_id=self._holder_verification_method_id,
-            credentials=self._credentials,
+            credentials=credentials,
             challenge=challenge,
         )
         return attach_identity_presentation_header(vp)
@@ -193,6 +234,14 @@ def load_identity_presenter(
         caller's own identity_challenge_handler should then stay
         unconfigured, same off-by-default posture as not setting one at
         all.
+
+    CREDENTIAL FRESHNESS (issue #90): the returned IdentityPresenter
+    does NOT freeze the credential found here — it re-reads
+    IdentityCredentialCacheFactory on every on_challenge() call (see
+    IdentityPresenter's own docstring), so a credential reissued or
+    revoked-then-reissued later is picked up live by a presenter built
+    once at process startup, no restart required. Only this function's
+    existence check above (and the key/DID it resolves) happens once.
     """
     keystore = IdentityKeystoreFactory.build()
     holder_key = keystore.get(agent_id)
@@ -204,12 +253,16 @@ def load_identity_presenter(
     if credential is None:
         return None
 
+    def _refresh_credentials() -> list[NetworkAuthorityCredential] | None:
+        current = IdentityCredentialCacheFactory.build().get(agent_id)
+        return [current] if current is not None else None
+
     holder_did = domain_and_path_to_did(governing_authority_host, "agents", agent_id)
     return IdentityPresenter(
         holder_did=holder_did,
         holder_signing_key=holder_key,
         holder_verification_method_id=verification_method_id or f"{holder_did}#key-1",
-        credentials=[credential],
+        credential_refresh=_refresh_credentials,
     )
 
 
@@ -260,6 +313,16 @@ def load_delegation_presenter(
         Operational Credential under operational_credential_id — the
         caller should then fail the same way as if no handler were
         configured at all, rather than present a half-built VP.
+
+    CREDENTIAL FRESHNESS (issue #90): the returned IdentityPresenter
+    re-reads OperationalCredentialCacheFactory for
+    operational_credential_id on every on_challenge() call, same as
+    load_identity_presenter() above — a reissued delegation is picked
+    up live, no restart required. `grantor_identity_credential` is NOT
+    refreshed (by design, see above: it's the caller's own
+    responsibility, never resolved by this package) — if the Grantor's
+    own credential is reissued or rotated, the caller must build a new
+    presenter with the updated value.
     """
     keystore = IdentityKeystoreFactory.build()
     holder_key = keystore.get(agent_id)
@@ -271,12 +334,16 @@ def load_delegation_presenter(
     if operational_credential is None:
         return None
 
+    def _refresh_credentials() -> list[OperationalCredential | NetworkAuthorityCredential] | None:
+        current = OperationalCredentialCacheFactory.build().get(agent_id, operational_credential_id)
+        return [current, grantor_identity_credential] if current is not None else None
+
     holder_did = domain_and_path_to_did(governing_authority_host, "agents", agent_id)
     return IdentityPresenter(
         holder_did=holder_did,
         holder_signing_key=holder_key,
         holder_verification_method_id=verification_method_id or f"{holder_did}#key-1",
-        credentials=[operational_credential, grantor_identity_credential],
+        credential_refresh=_refresh_credentials,
     )
 
 
@@ -326,6 +393,13 @@ def identity_challenge_handler_from_env(
     `_populate_coordinator_key()` for the same event-loop-timing
     constraint solved the same way) and call load_identity_presenter()
     directly instead of this convenience wrapper.
+
+    NOTE (issue #90): this remaining limitation is about
+    verification_method_id only (key ROTATION). The credential CONTENT
+    presented on each challenge is NOT subject to this limitation — it
+    is re-read live from the credential cache on every call, same as
+    load_identity_presenter()'s own returned presenter (see its
+    docstring) — a credential reissue is picked up with no restart.
     """
     agent_id = os.environ.get(agent_id_env_var, "").strip()
     if not agent_id:

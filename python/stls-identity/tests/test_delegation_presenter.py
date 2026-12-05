@@ -275,3 +275,126 @@ async def test_load_delegation_presenter_full_roundtrip_verifies_server_side(mon
         grantor_identity_fetch_time=now, grantor_identity_is_revoked=False,
         operational_fetch_time=now, operational_is_revoked=False,
     )  # must not raise: the whole point of this primitive
+
+
+async def test_load_delegation_presenter_picks_up_a_reissued_delegation_live(monkeypatch):
+    """issue #90, through the REAL OperationalCredentialCacheFactory
+    (NOT monkeypatched to a shared instance, unlike the roundtrip test
+    above) — mirrors
+    test_load_identity_presenter_picks_up_a_reissued_credential_live
+    (test_identity_credential_cache_and_loader.py) for the delegated
+    case. grantor_identity_credential is deliberately NOT refreshed
+    (see load_delegation_presenter()'s own docstring) — only the
+    Operational Credential itself is re-read live on every challenge.
+    """
+    monkeypatch.setenv("OPERATIONAL_CREDENTIAL_CACHE_BACKEND", "memory")
+    keystore = InMemoryIdentityKeystore()
+    monkeypatch.setattr(
+        "stls_identity.stls_id_presentation.IdentityKeystoreFactory.build",
+        staticmethod(lambda: keystore),
+    )
+
+    host = "ga.example.com"
+    authority_did = "did:web:ga.example.com"
+    authority_key, authority_pub, _ = bootstrap_signing_key("ga", keystore)
+    authority_vm_id = f"{authority_did}#key-1"
+
+    issuer = IdentityManager(
+        governing_authority_did=authority_did, signing_key=authority_key,
+        signing_verification_method_id=authority_vm_id,
+        status_list_manager=_InMemoryStatusListManager(),
+        status_list_publish_url="https://ga.example.com/identity/status-list",
+        audit_hook=_noop_audit_hook,
+    )
+
+    _, grantor_pub, _ = bootstrap_signing_key("grantor-1", keystore)
+    grantor_doc = build_did_document(
+        host=host, agent_path_segments=["agents", "grantor-1"],
+        governing_authority_did=authority_did, signing_public_key=grantor_pub,
+    )
+    grantor_identity_credential = await issuer.issue_identity_credential(
+        agent_did=grantor_doc.id, client_id="grantor-1", roles=["grantor"],
+    )
+
+    _, requestor_pub, _ = bootstrap_signing_key("requestor-1", keystore)
+    requestor_doc = build_did_document(
+        host=host, agent_path_segments=["agents", "requestor-1"],
+        governing_authority_did=authority_did, signing_public_key=requestor_pub,
+    )
+
+    grantor_key = keystore.get("grantor-1")
+    delegation_manager = DelegationManager(
+        grantor_did=grantor_doc.id, grantor_signing_key=grantor_key,
+        grantor_verification_method_id=f"{grantor_doc.id}#key-1",
+        status_list_manager=_InMemoryStatusListManager(),
+        status_list_publish_url="https://ga.example.com/opstatus",
+    )
+    operational_credential = await delegation_manager.issue_operational_credential(
+        grantor_identity_credential=grantor_identity_credential,
+        requestor_did=requestor_doc.id, requestor_client_id="requestor-1",
+        scope={"action": "demo-scope"},
+    )
+    # The REAL factory — no monkeypatching of OperationalCredentialCacheFactory.build.
+    OperationalCredentialCacheFactory.build().set("requestor-1", operational_credential)
+
+    presenter = load_delegation_presenter(
+        "requestor-1", operational_credential.id, grantor_identity_credential,
+        governing_authority_host=host,
+    )
+    assert presenter is not None
+
+    sentinel = Sentinel(trusted_issuer_keys={
+        authority_vm_id: authority_pub,
+        f"{grantor_doc.id}#key-1": grantor_pub,
+        f"{requestor_doc.id}#key-1": requestor_pub,
+    })
+
+    challenge_1 = "chal-90-op-a"
+    headers_1 = presenter.on_challenge(challenge_1)
+    vp1 = VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_1["X-STLS-Identity-Presentation"])))
+    await sentinel.verify_presentation_proof(vp1, expected_challenge=challenge_1)
+    operational_1, _ = Sentinel.unpack_presentation(vp1)
+
+    # Re-issued under the SAME delegation id (extended validity) —
+    # written through a SEPARATE .build() call, exactly like a
+    # different request/process would, no presenter rebuild.
+    reissued = _make_operational_credential(valid_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=2))
+    reissued.id = operational_credential.id
+    OperationalCredentialCacheFactory.build().set("requestor-1", reissued)
+
+    challenge_2 = "chal-90-op-b"
+    headers_2 = presenter.on_challenge(challenge_2)
+    vp2 = VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_2["X-STLS-Identity-Presentation"])))
+    await sentinel.verify_presentation_proof(vp2, expected_challenge=challenge_2)
+    operational_2, _ = Sentinel.unpack_presentation(vp2)
+
+    assert operational_1.valid_until != operational_2.valid_until
+    assert operational_2.valid_until == reissued.valid_until
+
+
+# ---------------------------------------------------------------------------
+# OperationalCredentialCacheFactory memory-backend singleton (issue #90)
+# ---------------------------------------------------------------------------
+
+def test_memory_backend_is_a_singleton_within_the_process(monkeypatch):
+    monkeypatch.setenv("OPERATIONAL_CREDENTIAL_CACHE_BACKEND", "memory")
+    OperationalCredentialCacheFactory.reset_memory_singleton()
+
+    first = OperationalCredentialCacheFactory.build()
+    second = OperationalCredentialCacheFactory.build()
+    assert first is second
+
+    credential = _make_operational_credential(valid_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1))
+    first.set("agent-x", credential)
+    assert OperationalCredentialCacheFactory.build().get("agent-x", credential.id) is not None
+
+
+def test_reset_memory_singleton_drops_previously_cached_state(monkeypatch):
+    monkeypatch.setenv("OPERATIONAL_CREDENTIAL_CACHE_BACKEND", "memory")
+    OperationalCredentialCacheFactory.reset_memory_singleton()
+
+    credential = _make_operational_credential(valid_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1))
+    OperationalCredentialCacheFactory.build().set("agent-x", credential)
+
+    OperationalCredentialCacheFactory.reset_memory_singleton()
+    assert OperationalCredentialCacheFactory.build().get("agent-x", credential.id) is None

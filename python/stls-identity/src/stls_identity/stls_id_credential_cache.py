@@ -122,7 +122,32 @@ class RedisIdentityCredentialCache(IdentityCredentialCacheBase):
 
 
 class IdentityCredentialCacheFactory:
-    """Mirrors IdentityKeystoreFactory.build()."""
+    """Mirrors IdentityKeystoreFactory.build() — EXCEPT for the memory
+    backend's lifetime, see below (issue #90).
+
+    MEMORY BACKEND IS A PROCESS-WIDE SINGLETON: unlike every other
+    backend selector in this codebase (IdentityKeystoreFactory,
+    SessionCacheFactory, ...), .build() for backend=="memory" returns
+    the SAME InMemoryIdentityCredentialCache instance on every call
+    within one process, not a fresh empty one. Deliberate:
+    IdentityPresenter.on_challenge() (stls_id_presentation.py) re-reads
+    this cache FRESH on every single challenge it answers, specifically
+    so a credential reissued or revoked-then-reissued is picked up live
+    (no process restart) — load_identity_presenter()'s own
+    credential_refresh closure calls IdentityCredentialCacheFactory.build()
+    again every time for exactly this reason. The "redis" backend
+    already behaves this way for free (every .build() call reaches the
+    SAME external Redis); without this singleton, "memory" would be a
+    structurally different, silently-broken choice for that same
+    refresh — every fresh .build() would hand back an empty store,
+    exactly the failure mode test_load_identity_presenter_full_roundtrip's
+    own comment already called out before this fix. Tests that need a
+    clean slate between cases MUST call reset_memory_singleton() (see
+    conftest.py's autouse fixture) — OperationalCredentialCacheFactory
+    below mirrors this identical pattern.
+    """
+
+    _memory_singleton: InMemoryIdentityCredentialCache | None = None
 
     @staticmethod
     def build() -> IdentityCredentialCacheBase:
@@ -143,12 +168,22 @@ class IdentityCredentialCacheFactory:
             return RedisIdentityCredentialCache(redis_url=url, namespace=ns)
 
         if backend == "memory":
-            return InMemoryIdentityCredentialCache()
+            if IdentityCredentialCacheFactory._memory_singleton is None:
+                IdentityCredentialCacheFactory._memory_singleton = InMemoryIdentityCredentialCache()
+            return IdentityCredentialCacheFactory._memory_singleton
 
         raise ValueError(
             f"IDENTITY_CREDENTIAL_CACHE_BACKEND='{backend}' not recognized. "
             "Supported values: 'memory' (default), 'redis'."
         )
+
+    @staticmethod
+    def reset_memory_singleton() -> None:
+        """Test-only (issue #90): drops the shared in-memory store so
+        unrelated test cases don't leak credentials into one another
+        through it. No effect on the redis backend — there is no
+        process-local state here to reset."""
+        IdentityCredentialCacheFactory._memory_singleton = None
 
 
 class OperationalCredentialCacheBase(ABC):
@@ -273,7 +308,14 @@ class RedisOperationalCredentialCache(OperationalCredentialCacheBase):
 
 
 class OperationalCredentialCacheFactory:
-    """Mirrors IdentityCredentialCacheFactory.build()."""
+    """Mirrors IdentityCredentialCacheFactory.build() — INCLUDING its
+    memory-backend singleton (issue #90): see that class's own
+    docstring for the full rationale. load_delegation_presenter()'s
+    credential_refresh closure (stls_id_presentation.py) relies on the
+    same guarantee: a fresh .build() call must still see whatever the
+    last .set() call wrote, regardless of backend."""
+
+    _memory_singleton: InMemoryOperationalCredentialCache | None = None
 
     @staticmethod
     def build() -> OperationalCredentialCacheBase:
@@ -294,9 +336,17 @@ class OperationalCredentialCacheFactory:
             return RedisOperationalCredentialCache(redis_url=url, namespace=ns)
 
         if backend == "memory":
-            return InMemoryOperationalCredentialCache()
+            if OperationalCredentialCacheFactory._memory_singleton is None:
+                OperationalCredentialCacheFactory._memory_singleton = InMemoryOperationalCredentialCache()
+            return OperationalCredentialCacheFactory._memory_singleton
 
         raise ValueError(
             f"OPERATIONAL_CREDENTIAL_CACHE_BACKEND='{backend}' not recognized. "
             "Supported values: 'memory' (default), 'redis'."
         )
+
+    @staticmethod
+    def reset_memory_singleton() -> None:
+        """Test-only (issue #90): drops the shared in-memory store —
+        see IdentityCredentialCacheFactory.reset_memory_singleton()."""
+        OperationalCredentialCacheFactory._memory_singleton = None

@@ -126,6 +126,11 @@ _KEY_PROVIDER = os.getenv("KEY_PROVIDER_NAME", "base").strip().lower()
 # samples/server/sofia-admin/server/coordinator/server.py) — bootstrap
 # this identity first via identity_manager/
 # bootstrap_sofia_client_secure_identity.py.
+#
+# issue #90: same single, process-lifetime handler as agent_coordinator.py's
+# own _identity_challenge_handler — a credential reissued later is
+# still picked up live, no restart, same reasoning (see that file's
+# own comment, and stls_id_presentation.py's IdentityPresenter).
 _identity_challenge_handler = identity_challenge_handler_from_env()
 
 

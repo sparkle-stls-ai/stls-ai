@@ -2,6 +2,58 @@
 
 All relevant changes to this package, in reverse chronological order.
 
+## [0.1.9] — 2026-12-05
+
+Issue #90: a credential reissued (or revoked-then-reissued) for an agent
+whose `IdentityPresenter` was built once and kept alive for the whole
+process — the common case, since `identity_challenge_handler_from_env()`
+is typically called once at module-import time — stayed byte-for-byte
+stale until the process restarted, even though `on_challenge()` signed a
+fresh VerifiablePresentation (fresh nonce, fresh proof) on every single
+call. Root-caused in production against `samples/server/sofia-admin`'s
+coordinator; the bug was never coordinator-specific — any long-running
+caller of `load_identity_presenter()`/`load_delegation_presenter()` had
+the identical exposure (`samples/client/sofia-client-secure`'s own
+transport included).
+
+### Fixed
+
+- `IdentityPresenter` (`stls_id_presentation.py`/`presentation.ts`): new
+  optional `credential_refresh`/`credentialRefresh` constructor
+  parameter — a zero-arg callable re-invoked on **every**
+  `on_challenge()`/`onChallenge()` call to re-resolve the credential(s)
+  to present, instead of signing over a snapshot frozen at construction
+  time. Raises/throws if the refresh finds nothing (revoked with
+  nothing reissued yet) rather than silently presenting an empty or
+  stale VP. `credentials` is now optional — at least one of
+  `credentials`/`credential_refresh` is required.
+- `load_identity_presenter()`/`load_delegation_presenter()` (and their
+  Node equivalents) now build their returned presenter with
+  `credential_refresh` wired to re-read, respectively,
+  `IdentityCredentialCacheFactory`/`OperationalCredentialCacheFactory`
+  on every challenge — mirrors the pattern already proven in production
+  by the Grantor agent's own `delegate_to_agent()`
+  (`tools_delegation.py`), which already re-fetches its credential
+  fresh on every call. `load_delegation_presenter()`'s
+  `grantor_identity_credential` is deliberately NOT refreshed (unchanged,
+  caller-supplied, by design).
+- **`IdentityCredentialCacheFactory`/`OperationalCredentialCacheFactory`
+  memory backend is now a process-wide singleton** (both languages):
+  previously, `.build()` for `backend=="memory"` returned a brand-new,
+  empty store on every call — harmless for the old one-shot read at
+  presenter-construction time, but it would have silently defeated the
+  live-refresh fix above (every refreshed `.build()` call would see an
+  empty store instead of whatever the last `.set()` wrote). The `redis`
+  backend already behaved like a shared store for free; this makes
+  `memory` behave the same way instead of being a structurally
+  different, broken-for-this-use choice. New
+  `reset_memory_singleton()`/`resetMemorySingleton()` test-only hooks
+  reset it; Python's `tests/conftest.py` now resets both before and
+  after every test automatically.
+- Key ROTATION (not reissue) remains a separate, still-open limitation
+  (issue #42) — `verification_method_id` is still resolved once, not
+  refreshed.
+
 ## [0.1.8] — 2026-11-28
 
 Issue #80 follow-up: every sub-agent server in `samples/server/sofia-admin`

@@ -96,34 +96,72 @@ export function attachIdentityPresentationHeader(
 
 /**
  * Requestor-side convenience: holds one agent's holder identity (DID,
- * signing key, credential(s) to present) and turns a server-issued
- * challenge into ready-to-send headers.
+ * signing key) and turns a server-issued challenge into ready-to-send
+ * headers.
  *
  * Built to be passed directly as stls-a2a's `identityChallengeHandler`
  * hook — `presenter.onChallenge` matches that hook's
  * `(challenge: string) => Record<string, string> | Promise<Record<string, string>>`
  * shape exactly, so stls-a2a never needs to import stls-identity itself.
+ *
+ * CREDENTIAL FRESHNESS (issue #90): pass either `credentials` (a fixed
+ * snapshot, signed on every challenge but never re-read after
+ * construction) or `credentialRefresh` (a zero-arg function — sync or
+ * async — invoked on EVERY onChallenge() call to re-resolve the
+ * current credential(s)) — never both. A presenter built once and
+ * kept alive for a whole process's lifetime (the common case: loaded
+ * once, handed to a long-running agent/transport) MUST use
+ * `credentialRefresh`, or a credential reissued later keeps being
+ * presented in its original, stale form until the process restarts —
+ * mirrors python/stls-identity's own fix (stls_id_presentation.py)
+ * exactly. `loadIdentityPresenter()`/`loadDelegationPresenter()` below
+ * both wire `credentialRefresh` by default — their underlying cache
+ * lookups are themselves async (unlike the Python port's sync ones),
+ * which is why onChallenge() below returns a Promise: stls-a2a/
+ * stls-mcp's `identityChallengeHandler` hook already tolerates that
+ * shape (`Record<string, string> | Promise<Record<string, string>>`),
+ * so this is not a breaking change for any real caller.
  */
 export class IdentityPresenter {
   constructor(
     private readonly holderDid: string,
     private readonly holderSigningKey: Uint8Array,
     private readonly holderVerificationMethodId: string,
-    private readonly credentials: (NetworkAuthorityCredential | OperationalCredential)[],
-  ) {}
+    private readonly credentials?: (NetworkAuthorityCredential | OperationalCredential)[],
+    private readonly credentialRefresh?: () =>
+      | (NetworkAuthorityCredential | OperationalCredential)[]
+      | null
+      | Promise<(NetworkAuthorityCredential | OperationalCredential)[] | null>,
+  ) {
+    if (credentials === undefined && credentialRefresh === undefined) {
+      throw new Error("IdentityPresenter requires either credentials or credentialRefresh");
+    }
+  }
 
   /**
    * Builds a fresh VerifiablePresentation signed over `challenge` (a
    * new one every call — buildVerifiablePresentation() never reuses a
    * signature across challenges) and returns the header dict ready to
    * merge into a request.
+   *
+   * When built with `credentialRefresh` (issue #90), re-resolves the
+   * credential(s) to present FROM SCRATCH on every call — throws if
+   * they've disappeared entirely (revoked with nothing reissued yet)
+   * rather than silently presenting nothing or a stale copy.
    */
-  onChallenge(challenge: string): Record<string, string> {
+  async onChallenge(challenge: string): Promise<Record<string, string>> {
+    const credentials = this.credentialRefresh !== undefined ? await this.credentialRefresh() : this.credentials;
+    if (credentials === null || credentials === undefined || credentials.length === 0) {
+      throw new Error(
+        `${this.holderDid} has no identity credential available to present right now ` +
+          "(revoked and not yet reissued?) — cannot answer this challenge.",
+      );
+    }
     const vp = buildVerifiablePresentation({
       holderDid: this.holderDid,
       holderSigningKey: this.holderSigningKey,
       holderVerificationMethodId: this.holderVerificationMethodId,
-      credentials: this.credentials,
+      credentials,
       challenge,
     });
     return attachIdentityPresentationHeader(vp);
@@ -154,6 +192,14 @@ export interface LoadIdentityPresenterOptions {
  * credential yet — the caller's own identityChallengeHandler should
  * then stay unconfigured, same off-by-default posture as not setting
  * one at all.
+ *
+ * CREDENTIAL FRESHNESS (issue #90): the returned IdentityPresenter
+ * does NOT freeze the credential found here — it re-reads
+ * IdentityCredentialCacheFactory on every onChallenge() call (see
+ * IdentityPresenter's own comment), so a credential reissued or
+ * revoked-then-reissued later is picked up live by a presenter built
+ * once at process startup, no restart required. Only this function's
+ * existence check above (and the key/DID it resolves) happens once.
  */
 export async function loadIdentityPresenter(
   agentId: string,
@@ -176,7 +222,11 @@ export async function loadIdentityPresenter(
     holderDid,
     holderKey,
     options.verificationMethodId ?? `${holderDid}#key-1`,
-    [credential],
+    undefined,
+    async () => {
+      const current = await IdentityCredentialCacheFactory.build().get(agentId);
+      return current !== null ? [current] : null;
+    },
   );
 }
 
@@ -200,6 +250,16 @@ export interface LoadDelegationPresenterOptions {
  *
  * Returns null if agentId has no signing key yet, or no cached
  * Operational Credential under operationalCredentialId.
+ *
+ * CREDENTIAL FRESHNESS (issue #90): the returned IdentityPresenter
+ * re-reads OperationalCredentialCacheFactory for
+ * operationalCredentialId on every onChallenge() call, same as
+ * loadIdentityPresenter() above — a reissued delegation is picked up
+ * live, no restart required. `grantorIdentityCredential` is NOT
+ * refreshed (by design, see above: it's the caller's own
+ * responsibility, never resolved by this package) — if the Grantor's
+ * own credential is reissued or rotated, the caller must build a new
+ * presenter with the updated value.
  */
 export async function loadDelegationPresenter(
   agentId: string,
@@ -224,7 +284,11 @@ export async function loadDelegationPresenter(
     holderDid,
     holderKey,
     options.verificationMethodId ?? `${holderDid}#key-1`,
-    [operationalCredential, grantorIdentityCredential],
+    undefined,
+    async () => {
+      const current = await OperationalCredentialCacheFactory.build().get(agentId, operationalCredentialId);
+      return current !== null ? [current, grantorIdentityCredential] : null;
+    },
   );
 }
 
@@ -253,7 +317,7 @@ export interface IdentityChallengeHandlerFromEnvOptions {
  */
 export async function identityChallengeHandlerFromEnv(
   options: IdentityChallengeHandlerFromEnvOptions = {},
-): Promise<((challenge: string) => Record<string, string>) | undefined> {
+): Promise<((challenge: string) => Promise<Record<string, string>>) | undefined> {
   const agentIdEnvVar = options.agentIdEnvVar ?? "IDENTITY_AGENT_ID";
   const hostEnvVar = options.hostEnvVar ?? "GOVERNING_AUTHORITY_HOST";
 

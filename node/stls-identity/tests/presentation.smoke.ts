@@ -14,6 +14,7 @@ import {
   attachIdentityPresentationHeader,
   buildVerifiablePresentation,
   identityChallengeHandlerFromEnv,
+  IdentityPresenter,
   loadDelegationPresenter,
   loadIdentityPresenter,
 } from "../src/presentation.js";
@@ -171,7 +172,7 @@ function makeFixtureCredential(): NetworkAuthorityCredential {
       governingAuthorityHost: "sofia.sparkle.example.com",
     });
     assert.ok(presenter);
-    const headers = presenter!.onChallenge("challenge-loader-0001");
+    const headers = await presenter!.onChallenge("challenge-loader-0001");
     assert.ok(PRESENTATION_HEADER in headers);
   } finally {
     IdentityKeystoreFactory.build = originalKeystoreBuild;
@@ -227,7 +228,7 @@ function makeFixtureCredential(): NetworkAuthorityCredential {
     { governingAuthorityHost: "sofia.sparkle.example.com" },
   );
   assert.ok(presenter);
-  assert.ok(PRESENTATION_HEADER in presenter!.onChallenge("challenge-loader-0002"));
+  assert.ok(PRESENTATION_HEADER in (await presenter!.onChallenge("challenge-loader-0002")));
 
   IdentityKeystoreFactory.build = originalKeystoreBuild;
   OperationalCredentialCacheFactory.build = originalOpCacheBuild;
@@ -245,4 +246,99 @@ function makeFixtureCredential(): NetworkAuthorityCredential {
   delete process.env.IDENTITY_AGENT_ID;
 
   console.log("OK: T07 identityChallengeHandlerFromEnv() off-by-default, fails loudly if half-configured");
+}
+
+// T08 — IdentityPresenter credential freshness (issue #90)
+{
+  const holder = ed25519.keygen();
+  const holderDid = "did:web:sofia.sparkle.example.com:agents:087";
+  const holderVmId = `${holderDid}#key-1`;
+
+  assert.throws(
+    () => new IdentityPresenter(holderDid, holder.secretKey, holderVmId),
+    /requires either credentials or credentialRefresh/,
+  );
+
+  let calls = 0;
+  const original = makeFixtureCredential();
+  const presenterWithRefresh = new IdentityPresenter(holderDid, holder.secretKey, holderVmId, undefined, () => {
+    calls += 1;
+    if (calls === 1) {
+      return [original];
+    }
+    return [{ ...original, id: "urn:uuid:reissued" }];
+  });
+
+  const headers1 = await presenterWithRefresh.onChallenge("challenge-0090-a");
+  const decoded1 = JSON.parse(Buffer.from(headers1[PRESENTATION_HEADER], "base64").toString("utf-8"));
+  assert.equal(decoded1.verifiableCredential[0].id, original.id);
+
+  const headers2 = await presenterWithRefresh.onChallenge("challenge-0090-b");
+  const decoded2 = JSON.parse(Buffer.from(headers2[PRESENTATION_HEADER], "base64").toString("utf-8"));
+  assert.equal(decoded2.verifiableCredential[0].id, "urn:uuid:reissued");
+  assert.equal(calls, 2); // refreshed on EVERY call, not just the first
+
+  const presenterWithEmptyRefresh = new IdentityPresenter(holderDid, holder.secretKey, holderVmId, undefined, () => null);
+  await assert.rejects(
+    () => presenterWithEmptyRefresh.onChallenge("challenge-0090-c"),
+    /no identity credential available/,
+  );
+
+  console.log("OK: T08 IdentityPresenter re-invokes credentialRefresh on every challenge, throws when empty");
+}
+
+// T09 — loadIdentityPresenter() picks up a reissued credential live,
+// through the REAL IdentityCredentialCacheFactory (NOT monkeypatched
+// to a shared instance, unlike T05 above) — issue #90: proves the
+// memory-backend singleton (credential-cache.ts) actually closes the
+// gap, the same way it already would against a real shared Redis,
+// with no presenter rebuild and no process restart in between.
+// IdentityKeystoreFactory is still monkeypatched to a shared instance
+// — its own memory-backend non-singleton behavior is a separate,
+// deliberately untouched concern (the signing key never needs to
+// change mid-process for THIS fix; key rotation is issue #42).
+{
+  process.env.IDENTITY_CREDENTIAL_CACHE_BACKEND = "memory";
+  IdentityCredentialCacheFactory.resetMemorySingleton();
+
+  const sharedKeystore = IdentityKeystoreFactory.build();
+  const originalKeystoreBuild = IdentityKeystoreFactory.build;
+  IdentityKeystoreFactory.build = () => sharedKeystore;
+
+  try {
+    await sharedKeystore.getOrCreate("agent-090");
+    const credential = makeFixtureCredential();
+    await IdentityCredentialCacheFactory.build().set("agent-090", {
+      ...credential,
+      validUntil: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    const presenter = await loadIdentityPresenter("agent-090", {
+      governingAuthorityHost: "sofia.sparkle.example.com",
+    });
+    assert.ok(presenter);
+
+    const headers1 = await presenter!.onChallenge("challenge-0090-live-a");
+    const decoded1 = JSON.parse(Buffer.from(headers1[PRESENTATION_HEADER], "base64").toString("utf-8"));
+    assert.equal(decoded1.verifiableCredential[0].id, credential.id);
+
+    // identity_manager reissues this SAME agent's credential — through
+    // a SEPARATE IdentityCredentialCacheFactory.build() call, exactly
+    // like a different request/process would. No presenter rebuild.
+    await IdentityCredentialCacheFactory.build().set("agent-090", {
+      ...credential,
+      id: "urn:uuid:reissued-090",
+      validUntil: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    const headers2 = await presenter!.onChallenge("challenge-0090-live-b");
+    const decoded2 = JSON.parse(Buffer.from(headers2[PRESENTATION_HEADER], "base64").toString("utf-8"));
+    assert.equal(decoded2.verifiableCredential[0].id, "urn:uuid:reissued-090");
+  } finally {
+    IdentityKeystoreFactory.build = originalKeystoreBuild;
+    IdentityCredentialCacheFactory.resetMemorySingleton();
+    delete process.env.IDENTITY_CREDENTIAL_CACHE_BACKEND;
+  }
+
+  console.log("OK: T09 loadIdentityPresenter() picks up a reissued credential live via the real factory");
 }
