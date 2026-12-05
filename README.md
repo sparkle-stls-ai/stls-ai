@@ -186,7 +186,7 @@ packages above against real agent frameworks and deployment targets:
 
 - [`samples/client/a2a_sdk`](samples/client/a2a_sdk) — plain A2A SDK client, A2A 0.3.
 - [`samples/client/a2a_sdk_1_0`](samples/client/a2a_sdk_1_0) — official `a2a-sdk` 1.x client, A2A 1.0 wire format, against `samples/server/4_custom_financial_agent`.
-- [`samples/client/sofia-client-secure`](samples/client/sofia-client-secure) — React + TypeScript chat client routed through a secure transport proxy.
+- [`samples/client/sofia-client`](samples/client/sofia-client) / [`samples/client/sofia-client-secure`](samples/client/sofia-client-secure) — twin React + TypeScript chat clients, kept functionally aligned: the first talks to plain A2A agents (`/a2a`), the second to secure ones (`/securea2a`) via a Python sidecar (`secure_transport.py`). Different default dev ports (3001/5174 vs 3000/5173) so both can run side by side.
 - [`samples/client/10_client_ms`](samples/client/10_client_ms) / [`samples/server/10_server_ms`](samples/server/10_server_ms) — multi-server/multi-session `arqit_py` client+server test pair for `stls_a2a.SecureSessionManager`.
 - [`samples/client/11_client_mcp_ms`](samples/client/11_client_mcp_ms) / [`samples/server/11_server_mcp_ms`](samples/server/11_server_mcp_ms) — the MCP analogue of the pair above, for `stls_mcp.SecureToolsetManager`.
 - [`samples/client/12_client_mcp_ms`](samples/client/12_client_mcp_ms) / [`samples/server/12_server_mcp_ms`](samples/server/12_server_mcp_ms) — Node/TypeScript port of the `11_*_mcp_ms` pair.
