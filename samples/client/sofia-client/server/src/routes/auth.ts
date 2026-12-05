@@ -97,6 +97,11 @@ router.post('/app-login', async (req: Request, res: Response): Promise<void> => 
 // keeps `sessionToken` in memory/sessionStorage and sends it back as
 // `Authorization: Bearer <sessionToken>` on every subsequent call — see
 // server/src/middleware/bearerAuth.ts.
+//
+// codeql[js/missing-rate-limiting]: rate-limited via rejectIfLimited()
+// below (middleware/loginRateLimit.ts), keyed on app_token + IP — CodeQL's
+// query only recognizes known middleware-chain limiters, not this in-body
+// call, so it re-flags this handler on every scan despite the real check.
 // ---------------------------------------------------------------------------
 router.get('/exchange', async (req: Request, res: Response): Promise<void> => {
   if (config.AUTH_MODE !== 'app') {
