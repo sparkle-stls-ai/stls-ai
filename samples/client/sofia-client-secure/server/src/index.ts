@@ -5,6 +5,7 @@ import { config, DEV_SESSION_SECRET } from './config';
 import { sessionMiddleware } from './middleware/session';
 import { bearerAuth } from './middleware/bearerAuth';
 import { securityHeaders } from './middleware/securityHeaders';
+import { csrfProtection } from './middleware/csrf';
 import authRouter from './routes/auth';
 import agentsRouter from './routes/agents';
 import proxyRouter from './routes/proxy';
@@ -28,6 +29,7 @@ app.use(securityHeaders);
 // cookie express-session expects, so everything downstream stays unchanged.
 app.use(bearerAuth);
 app.use(sessionMiddleware);
+app.use(csrfProtection);
 
 // Base path support: when deployed behind a path-based load balancer (e.g. /a),
 // set BASE_PATH=/a at runtime. Leave empty when served at the domain root.

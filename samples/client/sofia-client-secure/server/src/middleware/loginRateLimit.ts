@@ -1,7 +1,9 @@
 import { Request, Response } from 'express';
 
 /**
- * In-memory limiter for FAILED credential checks (login / app-login).
+ * In-memory limiter for FAILED credential checks (login / app-login /
+ * app-token exchange — the "credential" being checked is the password in
+ * the first two, the one-time app_token in the third).
  *
  * Only failures are counted and a success clears the counter, so normal use
  * is never affected. Two buckets per request:

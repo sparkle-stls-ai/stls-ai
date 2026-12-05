@@ -110,18 +110,30 @@ router.get('/exchange', async (req: Request, res: Response): Promise<void> => {
     return;
   }
 
+  // The token itself stands in for a user_id here — it's the credential
+  // being checked, so the same per-key/per-IP failed-attempt limiter used
+  // for login applies the same way (counts only misses, success clears it).
+  if (rejectIfLimited(req, res, app_token)) return;
+
   try {
+    // Atomically claim the token: the UPDATE's row lock means only one of
+    // two concurrent requests racing the same token can win, closing the
+    // TOCTOU window a separate SELECT-then-UPDATE would leave open between
+    // the read and the write.
     const result = await pool.query(
-      `SELECT user_id, app_name, caller_user_id, profile
-       FROM sf_app_tokens
-       WHERE token = $1 AND used = FALSE AND expires_at > NOW()`,
+      `UPDATE sf_app_tokens
+       SET used = TRUE
+       WHERE token = $1 AND used = FALSE AND expires_at > NOW()
+       RETURNING user_id, app_name, caller_user_id, profile`,
       [app_token]
     );
 
     if (!result.rows.length) {
+      recordFailure(req, app_token);
       res.status(401).json({ error: 'Invalid or expired token' });
       return;
     }
+    recordSuccess(req, app_token);
 
     const { user_id, app_name, caller_user_id, profile } = result.rows[0] as {
       user_id: string;
@@ -131,9 +143,6 @@ router.get('/exchange', async (req: Request, res: Response): Promise<void> => {
     };
 
     await regenerateSession(req);
-
-    // Mark token as used (one-time)
-    await pool.query('UPDATE sf_app_tokens SET used = TRUE WHERE token = $1', [app_token]);
 
     // Build session:
     //   userId        = caller_user_id  (displayed in header, passed to agents)

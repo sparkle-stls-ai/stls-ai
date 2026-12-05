@@ -3,7 +3,7 @@ import { config } from '../config';
 
 /**
  * Minimal security headers relevant to running Sofia Chat inside a
- * third-party iframe (Salesforce/BCAME Customer Portal):
+ * third-party iframe (e.g. embedded in an external customer portal):
  *
  * - frame-ancestors restricts *who* may embed this app in an iframe.
  *   Configure via FRAME_ANCESTORS (space-separated origins):

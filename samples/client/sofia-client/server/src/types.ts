@@ -5,6 +5,7 @@ declare module 'express-session' {
     userType: 'user' | 'app';
     lastActivity: number;
     authMode: 'none' | 'app' | 'user';
+    csrfToken: string; // see middleware/csrf.ts — double-submit cookie pattern
 
     // ── user mode (VITE_AUTH_MODE=user) ───────────────────────────────────────
     // userId  = the login user_id (displayed in header, passed to agents)
@@ -20,6 +21,15 @@ declare module 'express-session' {
     appAuthUserId: string | null;                 // app mode only — sf_user credential
     appName:      string | null;                  // app mode only
     profile:      Record<string, unknown> | null; // caller_profile (app) | null (user — resolved per-agent)
+  }
+}
+
+// Set by middleware/bearerAuth.ts when a request was authenticated via the
+// `Authorization: Bearer` fallback rather than the browser-attached session
+// cookie — see middleware/csrf.ts for why that path is CSRF-exempt.
+declare module 'express-serve-static-core' {
+  interface Request {
+    bearerAuthenticated?: boolean;
   }
 }
 

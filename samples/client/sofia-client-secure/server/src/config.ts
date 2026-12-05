@@ -37,7 +37,7 @@ export const config = {
   // (CSP frame-ancestors). Empty/unset (default) = no restriction, any site
   // can embed the app. Set to restrict embedding to specific origins once
   // known — see server/src/middleware/securityHeaders.ts for the tradeoff.
-  // e.g. FRAME_ANCESTORS="https://bcame-portal.my.site.com https://*.force.com"
+  // e.g. FRAME_ANCESTORS="https://portal.example.com https://*.example.net"
   FRAME_ANCESTORS: optional('FRAME_ANCESTORS', ''),
 
   // Suggested follow-up actions (LLM). Same env names used by Google ADK agents:

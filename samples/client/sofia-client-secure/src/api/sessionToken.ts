@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
 // Bearer session token — fallback for when the `sofia.sid` cookie can't
 // survive a cross-site context (e.g. embedded in a third-party iframe such
-// as the Salesforce/BCAME Customer Portal, where browsers refuse to persist
-// or send third-party session cookies).
+// as an external customer portal, where browsers refuse to persist or send
+// third-party session cookies).
 //
 // Kept in memory for the life of the tab, and mirrored to sessionStorage so
 // it survives an iframe reload (sessionStorage is per-tab and per-origin,

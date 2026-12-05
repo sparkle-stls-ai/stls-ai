@@ -25,10 +25,10 @@
  *                    "parent" page that embeds it in an <iframe>, served from
  *                    http://127.0.0.1:<harness-port> — a DIFFERENT site than
  *                    localhost, so the browser applies the same cross-site
- *                    cookie rules as the real Salesforce/BCAME iframe. Use
+ *                    cookie rules as a real external portal iframe. Use
  *                    this to reproduce/verify the SameSite cookie issue and
  *                    the Authorization: Bearer fallback locally, without a
- *                    real Salesforce sandbox.
+ *                    real external sandbox.
  *   --harness-port  Port for the --iframe parent page (default: 5555)
  *
  * Testing the iframe path locally:
@@ -148,9 +148,9 @@ function postJson(url, body) {
 // Serves a tiny HTML page from http://127.0.0.1:<port> that embeds `embedUrl`
 // in an <iframe>. 127.0.0.1 and localhost are different "sites" as far as
 // browsers are concerned (different SameSite-cookie / frame-ancestors
-// boundary), so this reproduces the real cross-site iframe scenario
-// (Salesforce/BCAME Customer Portal embedding Sofia Chat) without needing an
-// actual external domain.
+// boundary), so this reproduces the real cross-site iframe scenario (an
+// external customer portal embedding Sofia Chat) without needing an actual
+// external domain.
 function serveIframeHarness(port, embedUrl) {
   const html = `<!doctype html>
 <html>

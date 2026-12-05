@@ -361,7 +361,7 @@ router.post('/stream', requireAuth, async (req: Request, res: Response): Promise
       // Write a JSON-RPC error event BEFORE res.end() (the finally below) so the
       // client can surface the real error instead of showing a blank "Task completed".
       const msg = streamErr instanceof Error ? streamErr.message : 'Stream error';
-      console.error(`[proxy] stream error agent=${agentName} elapsed=${elapsedS()}s chunks=${chunkCount} bytes=${bytesForwarded}:`, msg);
+      console.error(`[proxy] stream error agent=${agentName} elapsed=${elapsedS()}s chunks=${chunkCount} bytes=${bytesForwarded}: ${msg}`);
       if (!res.writableEnded) {
         res.write(`data: ${JSON.stringify({ error: { code: -32099, message: msg } })}\n\n`);
       }
