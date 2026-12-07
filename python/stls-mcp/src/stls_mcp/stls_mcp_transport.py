@@ -181,8 +181,21 @@ class StlsHttpxTransport(httpx.AsyncBaseTransport):
                     # immediately, with no retry — same fail-fast contract
                     # as stls-a2a's STLSHttpxTransport.
                     self._session_id, self._transport = await self._rehandshake()
+                    # _identity_retried resets to False, not carried forward:
+                    # the NEW session born from this re-handshake has never
+                    # presented an identity, regardless of whether the OLD
+                    # (now-defunct) session already used its one identity
+                    # retry earlier in this same call chain. Carrying the
+                    # old value forward made a session that needed BOTH an
+                    # identity retry and a session-expiry retry (in that
+                    # order) permanently unable to get the identity retry it
+                    # still needed on the new session — the 401 then
+                    # propagated all the way to the caller instead of being
+                    # retried transparently. Same bug, same fix, as
+                    # stls-a2a's STLSHttpxTransport (see that package's
+                    # CHANGELOG, 0.1.20).
                     return await self._handle_stls_request(
-                        request, _retried=True, _identity_retried=_identity_retried,
+                        request, _retried=True, _identity_retried=False,
                     )
 
                 if not _identity_retried and self._identity_challenge_handler is not None:

@@ -7,6 +7,30 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.12] — 2026-12-07
+
+1:1 port of `python/stls-mcp` 0.1.12.
+
+### Fixed
+
+- `createStlsFetch()`'s client-side retry logic could permanently deny
+  a brand-new session its own, legitimately-needed identity-challenge
+  retry. The bug: when a session-expiry retry fires
+  (`ERR_SESSION_EXPIRED`, -32004 — the session is invalidated and a
+  fresh one is re-handshaked from scratch via `rehandshake`), the
+  `identityRetried` flag from the OLD, now-defunct session was carried
+  forward into the recursive call for the NEW session. A new session
+  has never presented an identity, regardless of whether the old one
+  already used its one identity-challenge retry earlier in the same
+  call chain — but with the stale flag already `true`, the new
+  session's own `ERR_IDENTITY_CHALLENGE_REQUIRED` (-32005) 401 was no
+  longer retried and propagated straight to the caller instead.
+  Same root cause, same fix, as `stls_a2a`'s `STLSHttpxTransport` (see
+  that package's CHANGELOG, 0.1.20) and the Python side of this
+  package. `doFetch()`'s session-expiry retry branch now resets
+  `identityRetried` to `false`, instead of carrying the old session's
+  value forward. (`src/transport.ts`)
+
 ## [0.1.11] — 2026-11-28
 
 1:1 port of `python/stls-mcp` 0.1.11 (issue #80).

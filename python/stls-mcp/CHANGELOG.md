@@ -7,6 +7,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.12] — 2026-12-07
+
+### Fixed
+
+- `StlsHttpxTransport`'s client-side retry logic could permanently deny
+  a brand-new session its own, legitimately-needed identity-challenge
+  retry. The bug: when a session-expiry retry fires
+  (`ERR_SESSION_EXPIRED`, -32004 — the session is invalidated and a
+  fresh one is re-handshaked from scratch via `rehandshake`), the
+  `_identity_retried` flag from the OLD, now-defunct session was
+  carried forward into the recursive call for the NEW session. A new
+  session has never presented an identity, regardless of whether the
+  old one already used its one identity-challenge retry earlier in the
+  same call chain — but with the stale flag already `True`, the new
+  session's own `ERR_IDENTITY_CHALLENGE_REQUIRED` (-32005) 401 was no
+  longer retried and propagated straight to the caller instead.
+  Same root cause, same fix, as `stls_a2a`'s `STLSHttpxTransport` (see
+  that package's CHANGELOG, 0.1.20) — found while auditing stls-mcp for
+  the same pattern after that fix. `_handle_stls_request()` now resets
+  `_identity_retried=False` on every session-expiry retry, instead of
+  carrying the old session's value forward.
+  (`src/stls_mcp/stls_mcp_transport.py`)
+
 ## [0.1.11] — 2026-11-28
 
 ### Added

@@ -35,7 +35,11 @@
  *      challenge
  *   8. identityChallengeHandler=undefined (default): unchanged
  *      behavior, the 401 just propagates
- *   9. looksLikeIdentityChallengeRequired distinguishes the identity
+ *   9. regression: identity retry survives a session-expiry
+ *      re-handshake — the brand-new session must get its own identity
+ *      retry, not have it denied by a flag carried over from the old
+ *      session (same bug/fix as stls-a2a's STLSHttpxTransport, 0.1.20)
+ *   10. looksLikeIdentityChallengeRequired distinguishes the identity
  *      error from a session-expiry 401
  */
 
@@ -286,7 +290,63 @@ async function main(): Promise<void> {
     console.log("OK: 8 identityChallengeHandler undefined, behaves like before");
   }
 
-  // 9 — looksLikeIdentityChallengeRequired distinguishes session expiry
+  // 9 — regression: identity retry must not be "used up" permanently by
+  // an OLD session — a session-expiry retry hands the request a
+  // brand-new sessionId that has never presented an identity, so it
+  // must get its own identity-challenge retry even if the old session
+  // already used one. Same bug, same fix, as stls-a2a's
+  // STLSHttpxTransport (see that package's CHANGELOG, 0.1.20) and the
+  // Python side of this file (test_stls_mcp_identity_presentation.py).
+  // wrapWithAuth's identity-challenge cache is keyed by sessionId, so a
+  // brand-new SID2 (from the rehandshake) has no cached challenge of
+  // its own — the gate issues a FRESH challenge for SID2 and denies the
+  // stale SID1-signed header outright, never even calling
+  // verifyRequest(). Only a client that retries AGAIN picks up that
+  // fresh challenge and succeeds.
+  {
+    const cache = new InMemorySessionCache({ maxSize: 10, ttlSeconds: 60 });
+    // SID1 deliberately NOT put into the cache: simulates an
+    // already-expired session the client doesn't know about yet.
+    const oldTransport = new StlsTransport(freshKey(), SID1);
+    const verifier = new FakeIdentityVerifier(true);
+    const handler = wrapWithAuth(encryptedHandler(echoInnerHandle, cache), { identityVerifier: verifier });
+
+    const SID2 = "session-identity-bbbb";
+    const KID2 = "kid-identity-bbb";
+
+    let rehandshakeCalls = 0;
+    const seenChallenges: string[] = [];
+    const stlsFetch = createStlsFetch(SID1, oldTransport, {
+      fetch: (url, init) => handler(new Request(url, init)),
+      rehandshake: async () => {
+        rehandshakeCalls++;
+        const key2 = freshKey();
+        const newTransport = new StlsTransport(key2, SID2);
+        await cache.put(SID2, KID2, key2); // what a real handshake does server-side
+        return { sessionId: SID2, transport: newTransport };
+      },
+      identityChallengeHandler: (challenge) => {
+        seenChallenges.push(challenge);
+        return { "X-STLS-Identity-Presentation": "ZmFrZS12cA==" };
+      },
+    });
+
+    const response = await stlsFetch(STLS_URL, {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", method: "ping", id: 1 }),
+    });
+
+    assert.equal(response.status, 200);
+    // Once for the old (stale) session, once more for the brand-new one
+    // born from the session-expiry re-handshake — NOT collapsed into one.
+    assert.equal(seenChallenges.length, 2);
+    assert.equal(rehandshakeCalls, 1);
+    const decoded = (await response.json()) as { result: { method: string } };
+    assert.equal(decoded.result.method, "ping");
+    console.log("OK: 9 identity retry survives a session-expiry re-handshake");
+  }
+
+  // 10 — looksLikeIdentityChallengeRequired distinguishes session expiry
   {
     const challengeRequired = new Response(
       JSON.stringify({
@@ -307,7 +367,7 @@ async function main(): Promise<void> {
     const notJson = new Response("plain text, not json", { status: 401 });
     assert.equal(await looksLikeIdentityChallengeRequired(notJson), undefined);
 
-    console.log("OK: 9 looksLikeIdentityChallengeRequired distinguishes session expiry");
+    console.log("OK: 10 looksLikeIdentityChallengeRequired distinguishes session expiry");
   }
 
   console.log("\nAll identity-presentation.smoke.ts checks passed.");
