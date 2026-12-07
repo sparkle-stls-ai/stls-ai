@@ -105,8 +105,8 @@ reusable Node A2A client; it does exactly what this one demo needs.
 ## Why Redis is required (unlike `19_identity_presentation`)
 
 This sample needs a real, reachable Redis (`REDIS_URL`, default
-`redis://localhost:6379`) — it is **not** optional, and this demo does
-**not** work with zero infrastructure. `stls_identity.StatusListManager`
+`redis://localhost:6379/2`) — it is **not** optional, and this demo
+does **not** work with zero infrastructure. `stls_identity.StatusListManager`
 has no in-memory variant: it hard-requires a `redis.asyncio.Redis`
 client (the in-memory status-list stand-in some other samples use is a
 *local stub those samples define themselves*, not part of the
@@ -114,6 +114,79 @@ library). The whole point of this demo's third step is a *real*
 revocation taking effect against *real* state — faking that with a
 stub would undercut the one thing it's trying to show. A plain local
 `redis-server`, or `docker run -p 6379:6379 redis`, is enough.
+
+### Why `/2`, specifically — a real incident, not a style choice
+
+**This sample's Redis config must stay on its own dedicated db,
+distinct from any real deployment on the same host.** Before this,
+every `REDIS_URL` here was plain `redis://localhost:6379` (db 0,
+`stls-core`'s/`stls-identity`'s own hardcoded default whenever a more
+specific `*_REDIS_URL` isn't set) — the exact same default
+`samples/server/sofia-admin` uses. On a machine running both samples
+against the same local Redis, that is not a style difference, it's
+the same keyspace: same `IDENTITY_KEYSTORE_REDIS_NAMESPACE`
+(`stls:identity:signingkey`, also a shared default), AND this sample's
+Governing Authority happens to use the same generic agent_id,
+`"governing-authority"`, sofia-admin's own real Governing Authority
+uses for the exact same reason (`request_presentation_verifier_from_env()`
+resolves it from this same keystore). Running `bootstrap_identities.py`
+here, twice, silently overwrote — and then permanently broke —
+sofia-admin's real Governing Authority signing key: first with this
+sample's own freshly-generated key (no crash, just a silent swap:
+`get_or_create()` found "an existing key" and kept it, having no way
+to know it belonged to a different deployment), then, after turning on
+`STLS_CORE_ATREST_KEY` here, with a *second* fresh key sealed under
+this sample's own KEK — which sofia-admin's `server/redis/server.py`
+(no KEK of its own) could no longer even parse (`ValueError: An
+Ed25519 private key is 32 bytes long`), crashing on startup until
+sofia-admin's identity data was reset and re-bootstrapped from
+scratch.
+
+`/2` is not shared with anything else in this repo:
+`samples/server/sofia-admin` defaults to `/0`, `operator-b` (inside
+that same sample) explicitly uses `/1` — this sample now follows that
+exact convention rather than ignoring it. Every `REDIS_URL` and every
+`*_REDIS_URL` override in this sample's own `.env`/`.env.example`
+files (root and `meridian_agent/`) must keep the same `/2` suffix.
+Never remove it, and never point any of this sample's Redis config at
+a host that might also be running a real deployment without first
+giving it an equally dedicated, non-default db of its own.
+
+## Encryption at rest for the signing keys (issue #49)
+
+Optional, off by default. `IDENTITY_KEYSTORE_BACKEND=redis` above (in
+`.env`) makes `bootstrap_identities.py` write Helios's, Meridian's and
+the Governing Authority's own signing keys into Redis for real
+(`stls:identity:signingkey:*`, inspectable via `redis-cli`) — on top
+of, not instead of, the file-based handoff
+(`helios_identity.json`/`meridian_identity.json`) the demo actually
+runs on. Without a KEK those keys sit in Redis in plaintext;
+`RedisIdentityKeystore` logs a one-time warning about this at
+construction (`STLS_CORE_ATREST_KEY is not set`) if you ever turn
+`IDENTITY_KEYSTORE_BACKEND=redis` on.
+
+To stop that: set `STLS_CORE_ATREST_KEY` in this sample's own `.env`
+to a base64, 32-byte key (`openssl rand -base64 32`) and re-run
+`bootstrap_identities.py`. `RedisIdentityKeystore` (`stls_identity`)
+then seals every key with AES-256-GCM before writing it, under a KEK
+derived from that value — `stls_core.AtRestCipher`, the same mechanism
+`stls-core`'s own Redis-backed session/key cache uses (issue #20),
+with its own domain-separation label so one KEK can serve both without
+key reuse across them.
+
+Safe to turn on *here* at any point, because this whole sample is
+ephemeral and local: `bootstrap_identities.py` always issues
+brand-new keys and credentials on every run, so there is never a
+pre-existing plaintext entry to migrate. That is NOT true in general —
+`get()` on a key that was written in plaintext, read back after a KEK
+is introduced, fails to decrypt, logs an error and returns `None`;
+`get_or_create()` then reads that as "never bootstrapped" and silently
+mints a **brand-new** key, orphaning whatever DID Document already
+advertised the old one. In a real deployment where keys need to
+survive the change (e.g. `samples/server/sofia-admin`), that is why
+turning this on is a full reset-and-re-bootstrap of that operator's
+identity data (see `identity_manager/reset_identity_data.py` there),
+never an in-place flip of this one setting.
 
 ## Running it
 
