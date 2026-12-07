@@ -61,7 +61,7 @@ from stls_a2a import (
     identity_challenge_from_response,
     start_task_store_cleanup,
 )
-from stls_a2a.stls_a2a_adapters_model import ERR_IDENTITY_CHALLENGE_REQUIRED
+from stls_a2a.stls_a2a_adapters_model import ERR_IDENTITY_CHALLENGE_REQUIRED, ERR_SESSION_EXPIRED
 from stls_a2a.stls_a2a_secure_remote import STLSHttpxTransport
 from mock_agent import MockAgent
 
@@ -422,6 +422,159 @@ async def test_client_retries_once_on_identity_challenge_stream():
     assert resp.status_code == 200
     assert seen_challenges == ["chal-xyz"]
     assert adapter.stream_calls == 2
+    assert "X-STLS-Identity-Presentation" in adapter.stream_headers_seen[-1]
+
+
+# ---------------------------------------------------------------------------
+# Regression: identity retry must not be "used up" permanently by an
+# OLD session — a session-expiry retry hands the request a brand-new
+# session that has never presented an identity, so it must get its own
+# identity-challenge retry even if the old session already used one.
+# Found in production against samples/server/sofia-admin's sofia-redis
+# sub-agent (REQUIRE_IDENTITY_PRESENTATION=true + a short
+# SESSION_KEY_MAX_AGE_SECONDS): identity-challenge → session-expired
+# (on that same, already-stale session) → re-handshake → the NEW
+# session's own identity-challenge-required 401 propagated all the way
+# to the caller instead of being retried, because _identity_retried was
+# incorrectly carried forward from the old session. Covers both the
+# sync and the SSE path, mirroring the split already used above.
+# ---------------------------------------------------------------------------
+
+def _session_expired_error(url: str) -> httpx.HTTPStatusError:
+    req = httpx.Request("POST", url)
+    resp = httpx.Response(
+        401,
+        request=req,
+        json={
+            "jsonrpc": "2.0",
+            "error": {"code": ERR_SESSION_EXPIRED, "message": "Session expired"},
+            "id": None,
+        },
+    )
+    return httpx.HTTPStatusError("401", request=req, response=resp)
+
+
+class _FakeChainedAdapter:
+    """Like _FakeAdapter, but scripted: call N acts out `errors[N-1]`
+    (once past the list, succeeds) — lets a test reproduce an exact
+    sequence of distinct error shapes instead of the same one repeated.
+
+    Each scripted item is either an exception instance (raised — this is
+    how BOTH identity-challenge-required and, on the sync path,
+    session-expiry actually surface) or a dict (yielded as an SSE chunk
+    and then the generator stops — this is how session-expiry surfaces
+    on the *streaming* path specifically: by the time it's known, the
+    200 SSE response hasn't committed yet, so _open_stream() detects it
+    from the shape of the first yielded event rather than from a raised
+    httpx.HTTPStatusError; see that method's own docstring)."""
+
+    def __init__(self, errors: list, stream_url: str, sync_url: str):
+        self._errors = errors
+        self._stream_url = stream_url
+        self._sync_url = sync_url
+        self.sync_calls = 0
+        self.stream_calls = 0
+        self.sync_headers_seen: list[dict] = []
+        self.stream_headers_seen: list[dict] = []
+
+    async def send_secure_message(self, payload, extra_headers=None):
+        self.sync_calls += 1
+        self.sync_headers_seen.append(dict(extra_headers or {}))
+        if self.sync_calls <= len(self._errors):
+            raise self._errors[self.sync_calls - 1]
+        return {"jsonrpc": "2.0", "result": {"ok": True}, "id": payload.get("id")}
+
+    async def stream_secure_message(self, payload, extra_headers=None):
+        self.stream_calls += 1
+        self.stream_headers_seen.append(dict(extra_headers or {}))
+        if self.stream_calls <= len(self._errors):
+            action = self._errors[self.stream_calls - 1]
+            if isinstance(action, dict):
+                yield action
+                return
+            raise action
+        yield {
+            "event": "TaskStatusUpdateEvent",
+            "taskId": "t1", "contextId": "c1", "status": "completed", "final": True,
+        }
+
+
+async def test_client_retries_identity_challenge_again_after_session_expiry_sync():
+    url = "http://test/secure-a2a"
+    # 3 scripted errors, not 2: identity-challenge (stale session) →
+    # session-expiry (same stale session) → identity-challenge AGAIN,
+    # this time from the brand-new session born from the re-handshake.
+    # Without the fix, that third one is never retried (_identity_retried
+    # stayed True across the re-handshake) and propagates as a bare 401
+    # instead of reaching call 4, which succeeds.
+    adapter = _FakeChainedAdapter(
+        errors=[
+            _challenge_required_error(url),
+            _session_expired_error(url),
+            _challenge_required_error(url),
+        ],
+        stream_url=url, sync_url=url,
+    )
+    manager = _FakeSessionManager(adapter)
+    seen_challenges: list[str] = []
+
+    def handler(challenge: str) -> dict[str, str]:
+        seen_challenges.append(challenge)
+        return {"X-STLS-Identity-Presentation": "ZmFrZS12cA=="}
+
+    transport = STLSHttpxTransport(manager, identity_challenge_handler=handler)
+    request = httpx.Request(
+        "POST", url,
+        json={"jsonrpc": "2.0", "method": "messages/send", "params": {}, "id": 1},
+    )
+
+    resp = await transport.handle_async_request(request)
+
+    assert resp.status_code == 200
+    # Once for the old (stale) session, once more for the brand-new one
+    # born from the session-expiry re-handshake — NOT collapsed into one.
+    assert seen_challenges == ["chal-xyz", "chal-xyz"]
+    assert adapter.sync_calls == 4
+    assert manager.invalidate_calls == [url]
+    assert "X-STLS-Identity-Presentation" in adapter.sync_headers_seen[-1]
+
+
+async def test_client_retries_identity_challenge_again_after_session_expiry_stream():
+    url = "http://test/secure-a2a"
+    # Streaming's session-expiry detection is chunk-shaped, not a raised
+    # exception (see _FakeChainedAdapter's and _open_stream's own
+    # docstrings) — so the script is 3 items, not 2: identity-challenge
+    # (raised) on the stale session, then session-expiry (yielded chunk)
+    # on that same stale session, then identity-challenge (raised) again
+    # on the brand-new session born from the re-handshake. Call 4 succeeds.
+    adapter = _FakeChainedAdapter(
+        errors=[
+            _challenge_required_error(url),
+            {"event": "error", "code": ERR_SESSION_EXPIRED, "message": "Session expired"},
+            _challenge_required_error(url),
+        ],
+        stream_url=url, sync_url=url,
+    )
+    manager = _FakeSessionManager(adapter)
+    seen_challenges: list[str] = []
+
+    def handler(challenge: str) -> dict[str, str]:
+        seen_challenges.append(challenge)
+        return {"X-STLS-Identity-Presentation": "ZmFrZS12cA=="}
+
+    transport = STLSHttpxTransport(manager, identity_challenge_handler=handler)
+    request = httpx.Request(
+        "POST", url,
+        json={"jsonrpc": "2.0", "method": "messages/sendStream", "params": {}, "id": 1},
+        headers={"Accept": "text/event-stream"},
+    )
+
+    resp = await transport.handle_async_request(request)
+
+    assert resp.status_code == 200
+    assert seen_challenges == ["chal-xyz", "chal-xyz"]
+    assert adapter.stream_calls == 4
+    assert manager.invalidate_calls == [url]
     assert "X-STLS-Identity-Presentation" in adapter.stream_headers_seen[-1]
 
 

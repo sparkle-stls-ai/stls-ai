@@ -35,6 +35,7 @@ import type { StatusListManagerLike } from "./issuer.js";
 import { domainAndPathToDid } from "./did.js";
 import { IdentityCredentialCacheFactory } from "./credential-cache.js";
 import { IdentityKeystoreFactory } from "./keystore.js";
+import { resolveCurrentVerificationMethodId } from "./presentation.js";
 
 /**
  * Deliberately shorter than issuer.ts's DEFAULT_VALIDITY_MS (90 days)
@@ -50,6 +51,16 @@ export interface DelegationManagerOptions {
   statusListManager: StatusListManagerLike;
   statusListPublishUrl: string;
   auditHook?: AuditHook;
+  /**
+   * Same lazy-resolve-once mechanism as presentation.ts's
+   * IdentityPresenter (issue #42) — awaited exactly once, the first
+   * time issueOperationalCredential() actually runs (always inside a
+   * real async call, unlike construction time), then cached for this
+   * manager's whole lifetime. Wired automatically by
+   * loadDelegationManager() whenever its own verificationMethodId
+   * option is omitted — most callers never pass this directly.
+   */
+  verificationMethodIdResolver?: () => Promise<string | undefined>;
 }
 
 export interface IssueOperationalCredentialOptions {
@@ -65,14 +76,24 @@ export interface IssueOperationalCredentialOptions {
  * with IdentityManager, which is authority-scoped). Constructed with
  * the Grantor's own signing key: the same Ed25519 key that key's DID
  * Document already advertises.
+ *
+ * VERIFICATION METHOD ID AFTER A KEY ROTATION (issue #42): same
+ * lazy-resolution mechanism as IdentityPresenter (presentation.ts) —
+ * see verificationMethodIdResolver's own comment below.
+ * loadDelegationManager() wires it automatically; a caller
+ * constructing DelegationManager directly, with
+ * grantorVerificationMethodId already known to be current, never
+ * needs to pass it at all.
  */
 export class DelegationManager {
   private readonly grantorDid: string;
   private readonly signingKey: Uint8Array;
-  private readonly vmId: string;
+  private vmId: string;
   private readonly status: StatusListManagerLike;
   private readonly statusListUrl: string;
   private readonly auditHook: AuditHook;
+  private readonly verificationMethodIdResolver?: () => Promise<string | undefined>;
+  private verificationMethodIdResolved = false;
 
   constructor(options: DelegationManagerOptions) {
     this.grantorDid = options.grantorDid;
@@ -81,6 +102,7 @@ export class DelegationManager {
     this.status = options.statusListManager;
     this.statusListUrl = options.statusListPublishUrl;
     this.auditHook = options.auditHook ?? defaultAuditHook();
+    this.verificationMethodIdResolver = options.verificationMethodIdResolver;
   }
 
   /**
@@ -142,6 +164,14 @@ export class DelegationManager {
         "grantorIdentityCredential is outside its validity window — a Grantor " +
           "cannot delegate on an expired identity credential",
       );
+    }
+
+    if (this.verificationMethodIdResolver !== undefined && !this.verificationMethodIdResolved) {
+      const resolved = await this.verificationMethodIdResolver();
+      if (resolved !== undefined) {
+        this.vmId = resolved;
+      }
+      this.verificationMethodIdResolved = true;
     }
 
     const statusIndex = await this.status.allocateIndex();
@@ -227,15 +257,15 @@ export interface LoadDelegationManagerOptions {
   /**
    * The CURRENT verification method id to sign delegations with, if
    * the caller already knows it (e.g. via currentVerificationMethod()
-   * on this agent's own DIDDocument, resolved separately). Defaults
-   * to "{holderDid}#key-1", correct for a Grantor that has never
-   * rotated its key (issue #42) but WRONG the moment it has: a
-   * DelegationManager built with a stale id signs real Operational
-   * Credentials with a verification method a verifier will find
-   * CLOSED at the signature's own timestamp, failing verification
-   * outright. Matters most for a long-running Grantor agent process
-   * (built once at startup, cached) that might outlive a rotation of
-   * its own key without restarting.
+   * on this agent's own DIDDocument, resolved separately). Omitted
+   * (the common case): resolved automatically and lazily instead, the
+   * first time the returned manager's issueOperationalCredential()
+   * actually runs (see DelegationManager's own comment and
+   * resolveCurrentVerificationMethodId()) — correct even right after
+   * this agent's key has been rotated, as long as IDENTITY_PG_DSN is
+   * configured; degrades gracefully to the "{holderDid}#key-1"
+   * default otherwise, identical to this option's old behavior
+   * (issue #42).
    */
   verificationMethodId?: string;
 }
@@ -285,5 +315,9 @@ export async function loadDelegationManager(
     statusListManager: options.statusListManager,
     statusListPublishUrl: options.statusListPublishUrl,
     auditHook: options.auditHook,
+    verificationMethodIdResolver:
+      options.verificationMethodId === undefined
+        ? () => resolveCurrentVerificationMethodId(agentId)
+        : undefined,
   });
 }

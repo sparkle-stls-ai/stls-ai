@@ -221,3 +221,65 @@ async function issueGrantorIdentity(
   );
   console.log("OK: T07 rejects delegation on an expired grantor identity credential");
 }
+
+// T08 — verificationMethodIdResolver (issue #42) is awaited exactly
+// once, on the first issueOperationalCredential() call, and cached
+// for every call after that
+{
+  const { issuer, grantor, opStatus } = setup();
+  let calls = 0;
+  const resolvedVmId = `${GRANTOR_DID}#key-2`;
+  const delegationManager = new DelegationManager({
+    grantorDid: GRANTOR_DID,
+    grantorSigningKey: grantor.secretKey,
+    grantorVerificationMethodId: GRANTOR_VM_ID,
+    statusListManager: opStatus,
+    statusListPublishUrl: "https://sofia.sparkle.example.com/grantor/status-list",
+    verificationMethodIdResolver: async () => {
+      calls += 1;
+      return resolvedVmId;
+    },
+  });
+  const grantorIdentity = await issueGrantorIdentity(issuer);
+
+  const op1 = await delegationManager.issueOperationalCredential({
+    grantorIdentityCredential: grantorIdentity,
+    requestorDid: REQUESTOR_DID,
+    requestorClientId: "agent-requestor",
+    scope: {},
+  });
+  assert.equal(op1.proof.verificationMethod, resolvedVmId);
+
+  const op2 = await delegationManager.issueOperationalCredential({
+    grantorIdentityCredential: grantorIdentity,
+    requestorDid: REQUESTOR_DID,
+    requestorClientId: "agent-requestor",
+    scope: {},
+  });
+  assert.equal(op2.proof.verificationMethod, resolvedVmId);
+  assert.equal(calls, 1);
+  console.log("OK: T08 verificationMethodIdResolver resolved once, cached after that");
+}
+
+// T09 — a resolver returning undefined leaves grantorVerificationMethodId unchanged
+{
+  const { issuer, grantor, opStatus } = setup();
+  const delegationManager = new DelegationManager({
+    grantorDid: GRANTOR_DID,
+    grantorSigningKey: grantor.secretKey,
+    grantorVerificationMethodId: GRANTOR_VM_ID,
+    statusListManager: opStatus,
+    statusListPublishUrl: "https://sofia.sparkle.example.com/grantor/status-list",
+    verificationMethodIdResolver: async () => undefined,
+  });
+  const grantorIdentity = await issueGrantorIdentity(issuer);
+
+  const op = await delegationManager.issueOperationalCredential({
+    grantorIdentityCredential: grantorIdentity,
+    requestorDid: REQUESTOR_DID,
+    requestorClientId: "agent-requestor",
+    scope: {},
+  });
+  assert.equal(op.proof.verificationMethod, GRANTOR_VM_ID);
+  console.log("OK: T09 falls back to the default verification method id when the resolver returns undefined");
+}

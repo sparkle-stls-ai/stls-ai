@@ -200,6 +200,67 @@ async def test_revoking_grantor_identity_fails_the_chain_even_if_op_credential_u
         )
 
 
+async def test_delegation_manager_resolves_verification_method_id_lazily_once():
+    f = await _fixture()
+    calls = []
+
+    async def _resolver():
+        calls.append(None)
+        return f"{f.grantor_did}#key-2"
+
+    manager = DelegationManager(
+        grantor_did=f.grantor_did,
+        grantor_signing_key=f.grantor_key,
+        grantor_verification_method_id=f.grantor_vm_id,
+        status_list_manager=f.grantor_status,
+        status_list_publish_url="https://sofia.sparkle.example.com/agents/grantor/status-list",
+        audit_hook=_noop_audit_hook,
+        verification_method_id_resolver=_resolver,
+    )
+
+    op_cred_1 = await manager.issue_operational_credential(
+        grantor_identity_credential=f.grantor_identity_credential,
+        requestor_did=f.requestor_did,
+        requestor_client_id="requestor-agent",
+        scope=ELOA_SCOPE,
+    )
+    assert op_cred_1.proof.verification_method == f"{f.grantor_did}#key-2"
+
+    op_cred_2 = await manager.issue_operational_credential(
+        grantor_identity_credential=f.grantor_identity_credential,
+        requestor_did=f.requestor_did,
+        requestor_client_id="requestor-agent",
+        scope=ELOA_SCOPE,
+    )
+    assert op_cred_2.proof.verification_method == f"{f.grantor_did}#key-2"
+    assert len(calls) == 1  # resolved once, not on every issuance
+
+
+async def test_delegation_manager_falls_back_to_default_when_resolver_returns_none():
+    f = await _fixture()
+
+    async def _resolver():
+        return None
+
+    manager = DelegationManager(
+        grantor_did=f.grantor_did,
+        grantor_signing_key=f.grantor_key,
+        grantor_verification_method_id=f.grantor_vm_id,
+        status_list_manager=f.grantor_status,
+        status_list_publish_url="https://sofia.sparkle.example.com/agents/grantor/status-list",
+        audit_hook=_noop_audit_hook,
+        verification_method_id_resolver=_resolver,
+    )
+
+    op_cred = await manager.issue_operational_credential(
+        grantor_identity_credential=f.grantor_identity_credential,
+        requestor_did=f.requestor_did,
+        requestor_client_id="requestor-agent",
+        scope=ELOA_SCOPE,
+    )
+    assert op_cred.proof.verification_method == f.grantor_vm_id
+
+
 async def test_revoking_operational_credential_directly_fails_the_chain():
     f = await _fixture()
 

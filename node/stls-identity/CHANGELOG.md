@@ -9,6 +9,85 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.9] — 2026-12-05
+
+1:1 port of `python/stls-identity` 0.1.9 (issue #90 — stale identity
+credential presentation).
+
+### Fixed
+
+- `IdentityPresenter` (`presentation.ts`): new optional
+  `credentialRefresh` constructor parameter (sync or async), re-invoked
+  on **every** `onChallenge()` call to re-resolve the credential(s) to
+  present, instead of signing over a snapshot frozen at construction
+  time. `onChallenge()` is now `async` (returns
+  `Promise<Record<string, string>>`) — not a breaking change for any
+  real caller: stls-mcp's `identityChallengeHandler` hook already
+  declared and awaited `Record<string, string> | Promise<Record<string, string>>`.
+  Throws if the refresh finds nothing (revoked with nothing reissued
+  yet) rather than silently presenting an empty or stale VP.
+  `credentials` is now optional — at least one of
+  `credentials`/`credentialRefresh` is required.
+- `loadIdentityPresenter()`/`loadDelegationPresenter()` now build their
+  returned presenter with `credentialRefresh` wired to re-read,
+  respectively, `IdentityCredentialCacheFactory`/
+  `OperationalCredentialCacheFactory` on every challenge.
+  `grantorIdentityCredential` is deliberately NOT refreshed in
+  `loadDelegationPresenter()` (unchanged, caller-supplied, by design).
+- **`IdentityCredentialCacheFactory`/`OperationalCredentialCacheFactory`
+  memory backend is now a process-wide singleton**: previously,
+  `build()` for `backend=="memory"` returned a brand-new, empty store
+  on every call, which would have silently defeated the live-refresh
+  fix above. New `resetMemorySingleton()` static method on each
+  factory, test-only.
+- Key ROTATION (not reissue) remains a separate, still-open limitation
+  (issue #42).
+
+## [0.1.10] — 2026-12-07
+
+1:1 port of `python/stls-identity` 0.1.10 (issue #42 follow-up — closes
+the "still-open limitation" noted at the end of 0.1.9's own Fixed
+section above).
+
+### Added
+
+- **Key ROTATION (issue #42) now resolved automatically, with ZERO
+  caller-side wiring** — 1:1 port of the Python mechanism above.
+  `identityChallengeHandlerFromEnv()` and every caller of
+  `loadIdentityPresenter()`/`loadDelegationPresenter()` stay exactly
+  as simple as before this fix; no lifespan hook, no sample-code
+  changes. `IdentityPresenter` gained an optional
+  `verificationMethodIdResolver` — an async, zero-arg callable
+  resolved LAZILY, exactly once, the first time `onChallenge()`
+  actually runs, then cached for the presenter's whole lifetime.
+  `loadIdentityPresenter()`/`loadDelegationPresenter()` wire it
+  automatically whenever the caller omits `verificationMethodId` (the
+  common case) — an explicit value still bypasses it entirely.
+- **Same mechanism extended to `DelegationManager`/
+  `loadDelegationManager()`** (`delegation.ts`) — a Grantor agent
+  signs Operational Credentials, not VerifiablePresentations, but was
+  exposed to the identical staleness. `DelegationManager` gained the
+  same optional `verificationMethodIdResolver` constructor option,
+  resolved lazily exactly once on the first real
+  `issueOperationalCredential()` call; `loadDelegationManager()` wires
+  it automatically whenever `verificationMethodId` is omitted, same as
+  the presenter side. This closes the gap that previously meant
+  `samples/server/sofia-admin/server/grantor_agent/tools_delegation.py`'s
+  `_get_delegation_manager()` had to resolve
+  `resolveCurrentVerificationMethodId()` eagerly, by hand, before the
+  loader call — that file no longer calls it directly at all; the
+  loader call alone is now sufficient.
+- New `resolveCurrentVerificationMethodId()` (`presentation.ts`): the
+  actual DID-Document lookup (`PostgresDIDDocumentStore` +
+  `currentVerificationMethod()`) both mechanisms above call
+  internally. Returns `undefined` — logging a warning — if
+  `IDENTITY_PG_DSN` is unset or the agent has no DID Document on
+  record, so the caller falls back to the `${holderDid}#key-1` default
+  rather than failing outright. No real caller needs to invoke it
+  directly anymore.
+- Signing-KEY rotation itself still requires a process restart, by
+  design — see the design-decision comment on issue #42.
+
 ## [0.1.8] — 2026-11-28
 
 1:1 port of `python/stls-identity` 0.1.8 (issue #80 follow-up).

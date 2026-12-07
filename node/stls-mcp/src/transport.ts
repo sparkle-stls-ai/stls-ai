@@ -214,7 +214,18 @@ export function createStlsFetch(
           const next = await rehandshake();
           currentSessionId = next.sessionId;
           currentTransport = next.transport;
-          return doFetch(url, init, true, identityRetried);
+          // identityRetried resets to false, not carried forward: the NEW
+          // session born from this re-handshake has never presented an
+          // identity, regardless of whether the OLD (now-defunct) session
+          // already used its one identity retry earlier in this same call
+          // chain. Carrying the old value forward made a session that
+          // needed BOTH an identity retry and a session-expiry retry (in
+          // that order) permanently unable to get the identity retry it
+          // still needed on the new session — the 401 then propagated all
+          // the way to the caller instead of being retried transparently.
+          // Same bug, same fix, as stls-a2a's STLSHttpxTransport (see that
+          // package's CHANGELOG, 0.1.20) and the Python side of this file.
+          return doFetch(url, init, true, false);
         }
 
         if (!identityRetried && identityChallengeHandler !== undefined) {

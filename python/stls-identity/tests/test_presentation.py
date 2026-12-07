@@ -396,8 +396,8 @@ async def test_identity_presenter_on_challenge_produces_a_fresh_header_each_time
 
     challenge_1 = str(uuid.uuid4())
     challenge_2 = str(uuid.uuid4())
-    headers_1 = presenter.on_challenge(challenge_1)
-    headers_2 = presenter.on_challenge(challenge_2)
+    headers_1 = await presenter.on_challenge(challenge_1)
+    headers_2 = await presenter.on_challenge(challenge_2)
 
     assert headers_1[PRESENTATION_HEADER] != headers_2[PRESENTATION_HEADER]
 
@@ -416,3 +416,136 @@ async def test_identity_presenter_on_challenge_produces_a_fresh_header_each_time
     )
     with pytest.raises(CredentialVerificationError):
         await s.sentinel.verify_presentation_proof(decoded_1, expected_challenge=challenge_2)
+
+
+# ---------------------------------------------------------------------------
+# IdentityPresenter credential freshness (issue #90)
+# ---------------------------------------------------------------------------
+
+def test_identity_presenter_requires_credentials_or_refresh():
+    """Neither credentials nor credential_refresh given — there would be
+    nothing to sign over, this must fail at construction, not on the
+    first on_challenge() call."""
+    keystore = InMemoryIdentityKeystore()
+    signing_key, _, _ = bootstrap_signing_key("x", keystore)
+    with pytest.raises(ValueError, match="credentials or credential_refresh"):
+        IdentityPresenter(
+            holder_did="did:web:x.example:agents:x",
+            holder_signing_key=signing_key,
+            holder_verification_method_id="did:web:x.example:agents:x#key-1",
+        )
+
+
+async def test_identity_presenter_credential_refresh_is_re_invoked_on_every_challenge():
+    """The whole point of issue #90's fix: a presenter built ONCE (as
+    happens at module-import time for agent_coordinator.py's
+    _identity_challenge_handler) must still reflect a credential that
+    changes LATER — never freezing it like a plain `credentials=[...]`
+    snapshot would."""
+    s = await _scenario()
+    calls = []
+
+    def _refresh():
+        calls.append(None)
+        # First call presents the original credential, every call after
+        # that presents a "reissued" one — simulating identity_manager
+        # overwriting the credential cache between two live challenges,
+        # with no presenter rebuild in between.
+        if len(calls) == 1:
+            return [s.grantor_identity_credential]
+        reissued = s.grantor_identity_credential.model_copy(deep=True)
+        reissued.id = "urn:uuid:reissued"
+        return [reissued]
+
+    presenter = IdentityPresenter(
+        holder_did=s.grantor_doc.id, holder_signing_key=s.grantor_key,
+        holder_verification_method_id=s.grantor_vm_id,
+        credential_refresh=_refresh,
+    )
+
+    headers_1 = await presenter.on_challenge(str(uuid.uuid4()))
+    headers_2 = await presenter.on_challenge(str(uuid.uuid4()))
+
+    (vp1_credential,) = Sentinel.unpack_presentation(
+        VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_1[PRESENTATION_HEADER])))
+    )
+    (vp2_credential,) = Sentinel.unpack_presentation(
+        VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_2[PRESENTATION_HEADER])))
+    )
+    assert vp1_credential.id == s.grantor_identity_credential.id
+    assert vp2_credential.id == "urn:uuid:reissued"
+    assert len(calls) == 2  # refreshed on EVERY call, not just the first
+
+
+async def test_identity_presenter_raises_when_refresh_finds_nothing():
+    """A credential revoked with nothing reissued yet — must fail
+    loudly rather than silently presenting an empty/stale VP."""
+    s = await _scenario()
+    presenter = IdentityPresenter(
+        holder_did=s.grantor_doc.id, holder_signing_key=s.grantor_key,
+        holder_verification_method_id=s.grantor_vm_id,
+        credential_refresh=lambda: None,
+    )
+    with pytest.raises(RuntimeError, match="no identity credential available"):
+        await presenter.on_challenge(str(uuid.uuid4()))
+
+
+# ---------------------------------------------------------------------------
+# IdentityPresenter verification_method_id lazy resolution (issue #42)
+# ---------------------------------------------------------------------------
+
+async def test_identity_presenter_resolves_verification_method_id_lazily_once():
+    """verification_method_id_resolver is awaited on the FIRST
+    on_challenge() call (never at construction — there is no event
+    loop there) and then cached: re-resolving via Postgres on every
+    single outbound A2A call would be wasteful, since the signing KEY
+    itself stays fixed for the whole process lifetime regardless."""
+    s = await _scenario()
+    calls = []
+
+    async def _resolver():
+        calls.append(None)
+        return f"{s.grantor_doc.id}#key-2"
+
+    presenter = IdentityPresenter(
+        holder_did=s.grantor_doc.id, holder_signing_key=s.grantor_key,
+        holder_verification_method_id=s.grantor_vm_id,
+        credentials=[s.grantor_identity_credential],
+        verification_method_id_resolver=_resolver,
+    )
+
+    headers_1 = await presenter.on_challenge(str(uuid.uuid4()))
+    vp1 = VerifiablePresentation.model_validate(
+        json.loads(base64.b64decode(headers_1[PRESENTATION_HEADER]))
+    )
+    assert vp1.proof.verification_method == f"{s.grantor_doc.id}#key-2"
+
+    headers_2 = await presenter.on_challenge(str(uuid.uuid4()))
+    vp2 = VerifiablePresentation.model_validate(
+        json.loads(base64.b64decode(headers_2[PRESENTATION_HEADER]))
+    )
+    assert vp2.proof.verification_method == f"{s.grantor_doc.id}#key-2"
+    assert len(calls) == 1  # resolved once, not on every challenge
+
+
+async def test_identity_presenter_falls_back_to_default_when_resolver_returns_none():
+    """resolver unconfigured/unavailable (e.g. IDENTITY_PG_DSN unset) —
+    must degrade to the original holder_verification_method_id, not
+    crash or sign with a None verification method."""
+    s = await _scenario()
+
+    async def _resolver():
+        return None
+
+    presenter = IdentityPresenter(
+        holder_did=s.grantor_doc.id, holder_signing_key=s.grantor_key,
+        holder_verification_method_id=s.grantor_vm_id,
+        credentials=[s.grantor_identity_credential],
+        verification_method_id_resolver=_resolver,
+    )
+
+    headers = await presenter.on_challenge(str(uuid.uuid4()))
+    vp = VerifiablePresentation.model_validate(
+        json.loads(base64.b64decode(headers[PRESENTATION_HEADER]))
+    )
+    assert vp.proof.verification_method == s.grantor_vm_id

@@ -133,7 +133,30 @@ export class RedisIdentityCredentialCache implements IdentityCredentialCacheBase
 }
 
 export class IdentityCredentialCacheFactory {
-  /** Mirrors IdentityKeystoreFactory.build(). */
+  /**
+   * Mirrors IdentityKeystoreFactory.build() — EXCEPT for the memory
+   * backend's lifetime, see below (issue #90).
+   *
+   * MEMORY BACKEND IS A PROCESS-WIDE SINGLETON: unlike every other
+   * backend selector in this codebase, build() for backend=="memory"
+   * returns the SAME InMemoryIdentityCredentialCache instance on every
+   * call within one process, not a fresh empty one. Deliberate:
+   * IdentityPresenter.onChallenge() (presentation.ts) re-reads this
+   * cache FRESH on every single challenge it answers, specifically so
+   * a credential reissued or revoked-then-reissued is picked up live
+   * (no process restart) — loadIdentityPresenter()'s own
+   * credentialRefresh closure calls IdentityCredentialCacheFactory.build()
+   * again every time for exactly this reason. The "redis" backend
+   * already behaves this way for free (every build() call reaches the
+   * SAME external Redis); without this singleton, "memory" would be a
+   * structurally different, silently-broken choice for that same
+   * refresh — every fresh build() would hand back an empty store.
+   * Tests that need a clean slate between cases MUST call
+   * resetMemorySingleton() — OperationalCredentialCacheFactory below
+   * mirrors this identical pattern.
+   */
+  private static memorySingleton: InMemoryIdentityCredentialCache | null = null;
+
   static build(): IdentityCredentialCacheBase {
     const backend = (process.env.IDENTITY_CREDENTIAL_CACHE_BACKEND ?? "memory").trim().toLowerCase();
 
@@ -151,13 +174,25 @@ export class IdentityCredentialCacheFactory {
     }
 
     if (backend === "memory") {
-      return new InMemoryIdentityCredentialCache();
+      if (IdentityCredentialCacheFactory.memorySingleton === null) {
+        IdentityCredentialCacheFactory.memorySingleton = new InMemoryIdentityCredentialCache();
+      }
+      return IdentityCredentialCacheFactory.memorySingleton;
     }
 
     throw new Error(
       `IDENTITY_CREDENTIAL_CACHE_BACKEND='${backend}' not recognized. ` +
         "Supported values: 'memory' (default), 'redis'.",
     );
+  }
+
+  /**
+   * Test-only (issue #90): drops the shared in-memory store so
+   * unrelated test cases don't leak credentials into one another
+   * through it. No effect on the redis backend.
+   */
+  static resetMemorySingleton(): void {
+    IdentityCredentialCacheFactory.memorySingleton = null;
   }
 }
 
@@ -313,7 +348,16 @@ export class RedisOperationalCredentialCache implements OperationalCredentialCac
 }
 
 export class OperationalCredentialCacheFactory {
-  /** Mirrors IdentityCredentialCacheFactory.build(). */
+  /**
+   * Mirrors IdentityCredentialCacheFactory.build() — INCLUDING its
+   * memory-backend singleton (issue #90): see that class's own
+   * comment for the full rationale. loadDelegationPresenter()'s
+   * credentialRefresh closure (presentation.ts) relies on the same
+   * guarantee: a fresh build() call must still see whatever the last
+   * set() call wrote, regardless of backend.
+   */
+  private static memorySingleton: InMemoryOperationalCredentialCache | null = null;
+
   static build(): OperationalCredentialCacheBase {
     const backend = (process.env.OPERATIONAL_CREDENTIAL_CACHE_BACKEND ?? "memory").trim().toLowerCase();
 
@@ -328,12 +372,20 @@ export class OperationalCredentialCacheFactory {
     }
 
     if (backend === "memory") {
-      return new InMemoryOperationalCredentialCache();
+      if (OperationalCredentialCacheFactory.memorySingleton === null) {
+        OperationalCredentialCacheFactory.memorySingleton = new InMemoryOperationalCredentialCache();
+      }
+      return OperationalCredentialCacheFactory.memorySingleton;
     }
 
     throw new Error(
       `OPERATIONAL_CREDENTIAL_CACHE_BACKEND='${backend}' not recognized. ` +
         "Supported values: 'memory' (default), 'redis'.",
     );
+  }
+
+  /** Test-only (issue #90): drops the shared in-memory store — see IdentityCredentialCacheFactory.resetMemorySingleton(). */
+  static resetMemorySingleton(): void {
+    OperationalCredentialCacheFactory.memorySingleton = null;
   }
 }

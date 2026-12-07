@@ -2,6 +2,135 @@
 
 All relevant changes to this package, in reverse chronological order.
 
+## [0.1.9] — 2026-12-05
+
+Issue #90: a credential reissued (or revoked-then-reissued) for an agent
+whose `IdentityPresenter` was built once and kept alive for the whole
+process — the common case, since `identity_challenge_handler_from_env()`
+is typically called once at module-import time — stayed byte-for-byte
+stale until the process restarted, even though `on_challenge()` signed a
+fresh VerifiablePresentation (fresh nonce, fresh proof) on every single
+call. Root-caused in production against `samples/server/sofia-admin`'s
+coordinator; the bug was never coordinator-specific — any long-running
+caller of `load_identity_presenter()`/`load_delegation_presenter()` had
+the identical exposure (`samples/client/sofia-client-secure`'s own
+transport included).
+
+### Fixed
+
+- `IdentityPresenter` (`stls_id_presentation.py`/`presentation.ts`): new
+  optional `credential_refresh`/`credentialRefresh` constructor
+  parameter — a zero-arg callable re-invoked on **every**
+  `on_challenge()`/`onChallenge()` call to re-resolve the credential(s)
+  to present, instead of signing over a snapshot frozen at construction
+  time. Raises/throws if the refresh finds nothing (revoked with
+  nothing reissued yet) rather than silently presenting an empty or
+  stale VP. `credentials` is now optional — at least one of
+  `credentials`/`credential_refresh` is required.
+- `load_identity_presenter()`/`load_delegation_presenter()` (and their
+  Node equivalents) now build their returned presenter with
+  `credential_refresh` wired to re-read, respectively,
+  `IdentityCredentialCacheFactory`/`OperationalCredentialCacheFactory`
+  on every challenge — mirrors the pattern already proven in production
+  by the Grantor agent's own `delegate_to_agent()`
+  (`tools_delegation.py`), which already re-fetches its credential
+  fresh on every call. `load_delegation_presenter()`'s
+  `grantor_identity_credential` is deliberately NOT refreshed (unchanged,
+  caller-supplied, by design).
+- **`IdentityCredentialCacheFactory`/`OperationalCredentialCacheFactory`
+  memory backend is now a process-wide singleton** (both languages):
+  previously, `.build()` for `backend=="memory"` returned a brand-new,
+  empty store on every call — harmless for the old one-shot read at
+  presenter-construction time, but it would have silently defeated the
+  live-refresh fix above (every refreshed `.build()` call would see an
+  empty store instead of whatever the last `.set()` wrote). The `redis`
+  backend already behaved like a shared store for free; this makes
+  `memory` behave the same way instead of being a structurally
+  different, broken-for-this-use choice. New
+  `reset_memory_singleton()`/`resetMemorySingleton()` test-only hooks
+  reset it; Python's `tests/conftest.py` now resets both before and
+  after every test automatically.
+- Key ROTATION (not reissue) remains a separate, still-open limitation
+  (issue #42) — `verification_method_id` is still resolved once, not
+  refreshed.
+
+## [0.1.10] — 2026-12-07
+
+Issue #42 follow-up: closes the "still-open limitation" noted at the end
+of 0.1.9's own Fixed section above.
+
+### Added
+
+- **Key ROTATION (issue #42) now resolved automatically, with ZERO
+  caller-side wiring** — `identity_challenge_handler_from_env()` and
+  every caller of `load_identity_presenter()`/`load_delegation_presenter()`
+  stay exactly as simple as before this fix; no lifespan hook, no
+  sample-code changes, nothing to call explicitly. `IdentityPresenter`
+  (`stls_id_presentation.py`/`presentation.ts`) gained an optional
+  `verification_method_id_resolver`/`verificationMethodIdResolver` — an
+  async, zero-arg callable resolved LAZILY, exactly once, the first
+  time `on_challenge()`/`onChallenge()` actually runs (always from
+  inside a real async call — unlike construction time, typically plain
+  module import, which has no event loop), then cached for the
+  presenter's whole lifetime (re-resolving every challenge would be an
+  extra Postgres round trip per outbound A2A call for no benefit,
+  since the signing KEY itself stays fixed for the process lifetime
+  too). `load_identity_presenter()`/`load_delegation_presenter()`
+  (both languages) wire it automatically whenever the caller omits
+  `verification_method_id` (the common case) — an explicit value still
+  bypasses it entirely, unchanged, for callers that already resolve it
+  themselves (e.g. `grantor_agent/tools_delegation.py`'s
+  `_get_delegation_manager()`).
+- **Same mechanism extended to `DelegationManager`/`load_delegation_manager()`**
+  (`stls_id_delegation.py`/`delegation.ts`) — a Grantor agent signs
+  Operational Credentials, not VerifiablePresentations, but was
+  exposed to the identical staleness. `DelegationManager` gained the
+  same optional `verification_method_id_resolver`/
+  `verificationMethodIdResolver` constructor parameter, resolved
+  lazily exactly once on the first real
+  `issue_operational_credential()`/`issueOperationalCredential()`
+  call; `load_delegation_manager()`/`loadDelegationManager()` wires it
+  automatically whenever `verification_method_id` is omitted, same as
+  the presenter side. This closes the gap that previously meant
+  `samples/server/sofia-admin/server/grantor_agent/tools_delegation.py`'s
+  `_get_delegation_manager()` had to resolve
+  `resolve_current_verification_method_id()` eagerly, by hand, before
+  the loader call — that file no longer calls it directly at all; the
+  loader call alone is now sufficient.
+- New `resolve_current_verification_method_id()`/
+  `resolveCurrentVerificationMethodId()` (`stls_id_presentation.py`/
+  `presentation.ts`): the actual DID-Document lookup
+  (`PostgresDIDDocumentStore` + `current_verification_method()`) both
+  mechanisms above call internally. Returns `None`/`undefined` —
+  logging a warning — if `IDENTITY_PG_DSN` is unset or the agent has
+  no DID Document on record, so the caller falls back to the
+  `{holder_did}#key-1` default rather than failing outright. No real
+  caller needs to invoke it directly anymore.
+- Signing-KEY rotation itself (as opposed to the verification_method_id
+  label above) still requires a process restart, by design — a
+  deliberate, documented asymmetry with #90's credential-reissue fix
+  (no restart needed there): see the design-decision comment on issue
+  #42 for why (rotating the actual key material live would touch the
+  hottest signing path and open a consistency window during rotation).
+
+### Fixed
+
+- `samples/server/sofia-admin/server/identity_manager/server.py`: its
+  own `_build_identity_verifier()`/`_populate_coordinator_key()` pair
+  pre-populated the coordinator's verification key into `trusted_keys`
+  ONCE, at process startup, and never refreshed it — found in
+  production during a key-rotation test, this agent kept ACCEPTING the
+  coordinator's presentations signed with its OLD, already-rotated-out
+  key, while every other caller already on
+  `request_presentation_verifier_from_env()` (added in 0.1.8) correctly
+  rejected the same stale signature with a 401. Switched to that same
+  shared helper for consistency — no more special-casing the
+  coordinator's key, no more silent, indefinite trust in a key that's
+  since been rotated out. Library-side `request_presentation_verifier_from_env()`
+  itself is unchanged (already shipped in 0.1.8); this is a consumer
+  fix, included here because it was found and fixed alongside the rest
+  of this release's issue #42 work.
+
 ## [0.1.8] — 2026-11-28
 
 Issue #80 follow-up: every sub-agent server in `samples/server/sofia-admin`

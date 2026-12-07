@@ -276,20 +276,27 @@ maintains:
   the coordinator's current `NetworkAuthorityCredential`, written every
   time `issue_identity_credential_for_agent` runs (it always caches what it
   issues now — see below).
-- the **DID store** (Postgres) — `keys_management`/`redis`/`grantor_agent`'s
-  own `server.py` each resolve the coordinator's public key from there via
-  `stls_identity.request_presentation_verifier_from_env()` (issue #80) —
-  one call, generically trusting whichever caller's own DID Document
-  resolves under `make_did_document_holder_key_resolver()`, no per-caller
-  key to pre-populate. `coordinator/server.py` now uses the same call for
-  its own endpoint (see
+- the **DID store** (Postgres) — `identity_manager`/`keys_management`/
+  `redis`/`grantor_agent`'s own `server.py` each resolve the coordinator's
+  public key from there via `stls_identity.request_presentation_verifier_from_env()`
+  (issue #80) — one call, generically trusting whichever caller's own DID
+  Document resolves under `make_did_document_holder_key_resolver()`, no
+  per-caller key to pre-populate. `coordinator/server.py` uses the same
+  call for its own endpoint (see
   [Gating the coordinator's own endpoint](#gating-the-coordinators-own-endpoint-issue-42-follow-up)
-  below). `identity_manager/server.py` keeps its own, slightly different
-  hand-rolled version (`_build_identity_verifier()` +
+  below). `identity_manager/server.py` used to keep its own, slightly
+  different hand-rolled version (`_build_identity_verifier()` +
   `_populate_coordinator_key()`, a lifespan-deferred step resolving the
-  coordinator's key specifically) — already proven end to end for issue
-  #45 before #80 existed, left as is rather than risk regressing the one
-  identity path that's been live the longest.
+  coordinator's key specifically ONCE, at startup, and never again) —
+  left as is for a while rather than risk regressing the one identity
+  path that'd been live the longest, until a real key-rotation test
+  found exactly why that was wrong: this agent kept *accepting* the
+  coordinator's presentations signed with its OLD, rotated-out key,
+  while the other three correctly rejected the same stale signature with
+  a 401. Switched to `request_presentation_verifier_from_env()` too (see
+  [issue #42](https://github.com/sparkle-stls-ai/stls-ai/issues/42)) —
+  no more special-casing the coordinator's key, no more silent,
+  indefinite trust in a key that's since been rotated out.
 
 Nothing is cached in a one-shot local file. Whichever path bootstraps or
 re-issues the coordinator's identity — the standalone
@@ -349,13 +356,13 @@ listed in the order you're likely to encounter them:
 |---|---|---|
 | `ApiKeyManager auth denied ... invalid` | `API_KEY_IDENTITY` in `coordinator/.env` doesn't match a real key provisioned via `sofia_api_keys_agent`/Postgres | Provision a real key for `sofia-identity`, set it in `coordinator/.env` |
 | `Identity challenge issued` then immediately a 401 | `identity_challenge_handler` is `None` — either because the coordinator genuinely isn't bootstrapped yet, **or** because it is, but `coordinator/.env` is missing `IDENTITY_CREDENTIAL_CACHE_BACKEND=redis` (defaults to `"memory"`, a fresh empty per-process cache, so `load_identity_presenter()` never finds the credential `bootstrap_coordinator_identity.py` already cached in Redis) — hit for real after merging #45, same symptom either way | Run step 2 above; if already bootstrapped, check `coordinator/.env` has `IDENTITY_CREDENTIAL_CACHE_BACKEND=redis` (see `env.example`), then restart the coordinator |
-| `unknown or untrusted holder verification method` | The coordinator's DID Document was found... or wasn't — this exact message also came from a real bug (see below): `_build_identity_verifier()` resolved the coordinator's key with a throwaway `asyncio.run()` call *before* `uvicorn.run()` started the real event loop, poisoning `tools_identity._deps()`'s cached asyncpg pool for the rest of the process (silently breaking every later `did_store.get()` call). Fixed by moving that resolution into the FastAPI `lifespan` instead. If you still see this after restarting with the fix: check the startup log for `Identity verifier: trusted coordinator key loaded (...)` — its absence means the coordinator genuinely isn't bootstrapped yet (step 2) |
+| `unknown or untrusted holder verification method` | The coordinator's DID Document was found... or wasn't — this exact message also came from a real bug, since fixed: `identity_manager/server.py` used to have its own `_build_identity_verifier()`, which resolved the coordinator's key with a throwaway `asyncio.run()` call *before* `uvicorn.run()` started the real event loop, poisoning `tools_identity._deps()`'s cached asyncpg pool for the rest of the process (silently breaking every later `did_store.get()` call) | That whole bespoke verifier (and the `asyncio.run()` bug with it) is gone — `identity_manager/server.py` now builds `_identity_verifier` with `stls_identity.request_presentation_verifier_from_env()` (see above), same as `keys_management`/`redis`/`grantor_agent`, resolving keys live on every verification with no lifespan deferral needed at all. If you still see this: check the coordinator genuinely has a bootstrapped identity (step 2) |
 | `presentation signature verification failed` (right after an `unknown holder` cycle) | Almost certainly a stale, long-running `coordinator` process still signing with code loaded before a fix landed (Python doesn't hot-reload) | Restart **both** `identity_manager` and `coordinator` |
 | `identity_verifier.verify_request() error: All connection attempts failed` → 503 | `identity_bridge` isn't running — `fetch_remote_credential_status` can't reach the status-list URL embedded in the credential | Start `identity_bridge` (step 1 above) |
 | `validate_operational_credential`/`validate_external_operational_credential` (external case): `unknown or untrusted verification method` for the Grantor's own key | Found while testing #48's delegation flows: `tools_identity.py`'s shared `d.sentinel` only ever held the Governing Authority's key — correct for a plain Identity Credential, but an Operational Credential is signed by the **Grantor**, not the Authority, and `Sentinel.verify_signature()` does no automatic DID-document resolution by design. The internal case (`validate_operational_credential`) never resolved the Grantor's key the way the external case already did | Fixed in both `identity_manager/tools_identity.py` and `operator-b/identity_manager/tools_identity.py` — the internal case now also resolves the Grantor's key from `did_store` before verifying |
 | `validate_external_operational_credential`/`validate_external_identity_credential`: `signature verification failed` for the external Grantor's own identity, even with the right code | The onboarded Trust Anchor Registry key for the external Authority is stale — its signing key drifted (e.g. a Redis reset on its keystore DB) since the DID Document was last fetched/onboarded | Re-fetch the external Authority's current DID Document and re-run `onboard_trust_anchor` with its current key — `PostgresTrustAnchorRegistryStore.put()` handles this as a rotation automatically, no manual revoke needed first |
 | `validate_external_operational_credential` (or any tool taking a large credential as an argument): `signature verification failed`, but the same data passes when validated directly via a script | Found while testing #48: pasting a large JSON credential as chat text makes the conversational agent *regenerate* it as tool-call arguments — a single-character drift anywhere in a long `proofValue` is enough to break RFC 8785 canonicalization, even though the content looks identical to a human. Not a bug in the verification logic | **Attach the credential as a file** instead of pasting it as text — resolved this reliably in testing |
-| `validate_operational_credential`/`validate_external_operational_credential`: `unknown or untrusted verification method: ...#key-1`, right after rotating a Grantor's key (`rotate_agent_identity`) — restarting `sofia_grantor_agent` did **not** fix it | A real bug, not a stale-process issue: `grantor_agent/tools_delegation.py`'s `_get_delegation_manager()` never passed `verification_method_id` to `load_delegation_manager()`, which then always defaults to the hardcoded `"{holder_did}#key-1"` — WRONG the moment a rotation closes that key generation, on every fresh start, not just a stale cache | Fixed: `_get_delegation_manager()` now resolves the agent's CURRENT verification method from its DID Document (`PostgresDIDDocumentStore` + `current_verification_method()`) before building the manager. **Any Operational Credential already issued with the stale reference stays invalid** — it was signed with the wrong id, not just cached wrong; issue a new one after restarting `sofia_grantor_agent` with the fix |
+| `validate_operational_credential`/`validate_external_operational_credential`: `unknown or untrusted verification method: ...#key-1`, right after rotating a Grantor's key (`rotate_agent_identity`) — restarting `sofia_grantor_agent` did **not** fix it | A real bug, not a stale-process issue: `grantor_agent/tools_delegation.py`'s `_get_delegation_manager()` never passed `verification_method_id` to `load_delegation_manager()`, which then always defaults to the hardcoded `"{holder_did}#key-1"` — WRONG the moment a rotation closes that key generation, on every fresh start, not just a stale cache | Fixed at the `stls_identity` library level (issue #42's follow-up): `load_delegation_manager()`/`load_identity_presenter()` now wire a lazy resolver automatically whenever the caller omits `verification_method_id` — `DelegationManager`/`IdentityPresenter` resolve this agent's CURRENT verification method from its DID Document (`PostgresDIDDocumentStore` + `current_verification_method()`) themselves, once, the first time they actually sign something, no caller-side code needed (`_get_delegation_manager()` and `agent_coordinator.py`/`secure_transport.py` needed zero changes beyond simply not passing `verification_method_id`, which none of them ever did). **Any Operational Credential already issued with the stale reference stays invalid** — it was signed with the wrong id, not just cached wrong; issue a new one after restarting `sofia_grantor_agent` |
 | Deployed the fix above, restarted `sofia_grantor_agent`, re-issued an Operational Credential — **still** signed `...#key-1`, no error, no behavior change at all | `IDENTITY_PG_DSN`/`IDENTITY_PG_DID_TABLE` are a NEW requirement this fix introduced for `grantor_agent` specifically (it never needed Postgres before issue #80) — they were added to `grantor_agent/env.example` but, since `.env` itself predates that change and isn't regenerated from the example automatically, the REAL `.env` still didn't have them. `PostgresDIDDocumentStore.get()` fails closed (logs its own `ERROR`, returns `None`) when `IDENTITY_PG_DSN` is empty, so the code silently falls through to the exact same old `"#key-1"` default — looking, from the outside, exactly like the fix did nothing | Added a `WARNING`-level log right at that fallback (`"has no DID Document on record (IDENTITY_PG_DSN=...)"`) so this is diagnosable from the server log instead of guessing. Added the missing `IDENTITY_PG_DSN`/`IDENTITY_PG_DID_TABLE` (SAME Postgres "sofia" database/table as `identity_manager`'s own) to `grantor_agent/.env` — and, for parity/consistency, to `keys_management/.env` and `redis/.env` too, even though those two don't strictly need Postgres yet (`REQUIRE_IDENTITY_PRESENTATION=false` there short-circuits before touching it) |
 | Same investigation, a second bug found: a Grantor (or the Authority itself) rotated via `rotate_agent_identity()`, then `identity_manager` (or `operator-b/identity_manager`) restarted — the rotation's closed-key entry silently disappears from the DID Document, as if it never rotated | `bootstrap_agent_identity()` and `_deps()`'s own Authority bootstrap both rebuilt a brand-new, single-verification-method DID Document from whatever key currently sits in the keystore and **unconditionally overwrote** the stored one on every call — i.e. on every process restart (`_deps()` is a once-per-process singleton) and on every re-bootstrap of an already-provisioned agent | Fixed in both `identity_manager/tools_identity.py` and `operator-b/identity_manager/tools_identity.py`: both now check `did_store.get(...)` first and skip the rebuild entirely if a document already exists, in both `bootstrap_agent_identity()` and the Authority's own bootstrap inside `_deps()` |
 | `cache_operational_credential`'s own cached copy fails `validate_operational_credential` with `"credential is unsigned"` (`proof` missing), even though `delegate_to_agent` issued it correctly | Extends #48's finding (issue #54): the corruption doesn't need a human paste — it also happens when the chat agent itself re-emits its **own prior tool-call result** as the argument to a *new* tool call (here: `delegate_to_agent`'s JSON output relayed into `cache_operational_credential`). Confirmed via `grantor_agent/dump_delegation_fixture.py` + `identity_manager/run_delegation_fixture.py` (same no-chat-relay-anywhere pattern as #48's own fixture scripts): `proof` survives intact at every stage when chat never touches the credential in between | Same fix as #48 — route large signed credentials through a file or a direct script/A2A call between tool invocations, never through the model re-typing one as another tool's argument |
@@ -381,14 +388,13 @@ today, the only real client in this repo that talks to the coordinator over
 
 `coordinator/server.py` builds its own verifier with
 `stls_identity.request_presentation_verifier_from_env()` (issue #80 —
-the same call `keys_management`/`redis`/`grantor_agent/server.py` now use
-for their own endpoints too). It differs from `identity_manager`'s
-hand-rolled version in one deliberate way, by design: it never pre-resolves
-a specific caller's key into `trusted_issuer_keys` (no lifespan-deferred
-step needed at all, unlike `identity_manager`'s `_populate_coordinator_key()`)
-— it trusts the Governing Authority's key (to verify an Identity
-Credential's issuer signature) and resolves EVERY caller's own holder
-key generically, straight from that caller's own DID Document
+the same call `identity_manager`/`keys_management`/`redis`/
+`grantor_agent/server.py` all use for their own endpoints too). No
+lifespan-deferred step needed at all: it never pre-resolves a specific
+caller's key into `trusted_issuer_keys` — it trusts the Governing
+Authority's key (to verify an Identity Credential's issuer signature)
+and resolves EVERY caller's own holder key generically, straight from
+that caller's own DID Document
 (`stls_identity.make_did_document_holder_key_resolver()`, issue #42).
 There is no fixed roster of expected callers to maintain here, by design:
 any agent with a bootstrapped identity can present one — exactly what

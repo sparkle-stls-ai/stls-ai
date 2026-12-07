@@ -178,3 +178,50 @@ function makeOperationalCredential(id: string, validUntil: string | null): Opera
     console.log("OK: T08 real Redis round-trip for both caches");
   }
 }
+
+// T09 — IdentityCredentialCacheFactory memory backend is a process-wide
+// singleton (issue #90): IdentityPresenter.onChallenge()'s
+// credentialRefresh calls build() fresh on every challenge — without
+// this, each call would see an EMPTY store instead of whatever the
+// last set() wrote.
+{
+  process.env.IDENTITY_CREDENTIAL_CACHE_BACKEND = "memory";
+  IdentityCredentialCacheFactory.resetMemorySingleton();
+
+  const first = IdentityCredentialCacheFactory.build();
+  const second = IdentityCredentialCacheFactory.build();
+  assert.equal(first, second);
+
+  const future = new Date(Date.now() + 60_000).toISOString();
+  await first.set("agent-x", makeIdentityCredential(future));
+  assert.ok(await IdentityCredentialCacheFactory.build().get("agent-x"));
+
+  IdentityCredentialCacheFactory.resetMemorySingleton();
+  assert.equal(await IdentityCredentialCacheFactory.build().get("agent-x"), null);
+
+  delete process.env.IDENTITY_CREDENTIAL_CACHE_BACKEND;
+  IdentityCredentialCacheFactory.resetMemorySingleton();
+  console.log("OK: T09 IdentityCredentialCacheFactory memory backend is a singleton; resetMemorySingleton() clears it");
+}
+
+// T10 — OperationalCredentialCacheFactory: same singleton guarantee as T09.
+{
+  process.env.OPERATIONAL_CREDENTIAL_CACHE_BACKEND = "memory";
+  OperationalCredentialCacheFactory.resetMemorySingleton();
+
+  const first = OperationalCredentialCacheFactory.build();
+  const second = OperationalCredentialCacheFactory.build();
+  assert.equal(first, second);
+
+  const future = new Date(Date.now() + 60_000).toISOString();
+  const credential = makeOperationalCredential("urn:uuid:op-singleton-1", future);
+  await first.set("agent-x", credential);
+  assert.ok(await OperationalCredentialCacheFactory.build().get("agent-x", "urn:uuid:op-singleton-1"));
+
+  OperationalCredentialCacheFactory.resetMemorySingleton();
+  assert.equal(await OperationalCredentialCacheFactory.build().get("agent-x", "urn:uuid:op-singleton-1"), null);
+
+  delete process.env.OPERATIONAL_CREDENTIAL_CACHE_BACKEND;
+  OperationalCredentialCacheFactory.resetMemorySingleton();
+  console.log("OK: T10 OperationalCredentialCacheFactory memory backend is a singleton; resetMemorySingleton() clears it");
+}

@@ -74,6 +74,15 @@ API_KEY_GRANTOR=os.getenv("API_KEY_GRANTOR", "")
 # calls fail (with ERR_IDENTITY_CHALLENGE_REQUIRED) once
 # identity_manager's own REQUIRE_IDENTITY_PRESENTATION=true, until
 # bootstrapped.
+#
+# issue #90: _identity_challenge_handler below is built exactly ONCE,
+# here, at module import time — but it no longer needs a restart to
+# see a reissued (or revoked-then-reissued) credential: IdentityPresenter
+# re-reads the credential cache on every single on_challenge() call
+# (see stls_id_presentation.py). This fixes the prod bug reported as
+# #90 ("revoking + reissuing this agent's credential required a
+# coordinator restart to take effect"). Key ROTATION is still a
+# restart-only change here (issue #42, separate and still open).
 
 _identity_challenge_handler = identity_challenge_handler_from_env()
 

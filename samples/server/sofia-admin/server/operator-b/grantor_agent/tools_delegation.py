@@ -44,6 +44,17 @@ Expected env vars:
                                  Grantor getting its own separately-published
                                  list (a real simplification; see this
                                  sample's README for the tradeoff).
+  IDENTITY_PG_DSN               SAME Postgres "sofia" database as
+                                 identity_manager's own IDENTITY_PG_DSN —
+                                 required for load_delegation_manager() to
+                                 resolve this agent's CURRENT
+                                 verification_method_id from its own DID
+                                 Document (issue #42). Missing/unreachable
+                                 degrades silently(-ish — see the WARNING
+                                 log) to the hardcoded "#key-1" default,
+                                 which signs every Operational Credential
+                                 with a WRONG reference the moment this
+                                 agent's key has ever been rotated.
 """
 
 from __future__ import annotations
@@ -83,23 +94,23 @@ async def _get_delegation_manager():
     instead (see below), not cached here, since it CAN change
     (reissued/revoked) independently of this object's lifetime.
 
-    KNOWN LIMITATION (issue #42, now implemented at the package level):
-    this cache is never invalidated, so if this Grantor's signing key
-    is ever rotated (stls_identity.rotate_signing_key()) while this
-    service keeps running, every delegation issued afterward signs
-    with the stale grantor_verification_method_id this manager was
-    built with — load_delegation_manager() defaults that id to
-    "{holder_did}#key-1" when not told otherwise, which becomes WRONG
-    the moment a rotation closes that key generation (see
-    load_delegation_manager()'s own docstring). A verifier then finds
-    that verification method CLOSED at the new credential's own
-    signing time and rejects it outright. Restarting this service
-    after a rotation picks up the new key correctly; this module does
-    not yet resolve or refresh the current verification_method_id on
-    its own, since doing so needs a DIDDocumentStoreBase this process
-    doesn't otherwise hold (see identity_manager/server.py's
-    _populate_coordinator_key() for the pattern to follow if this ever
-    needs to survive a live rotation without a restart)."""
+    issue #42: verification_method_id is omitted below, so
+    load_delegation_manager() wires its own lazy resolver
+    automatically — DelegationManager.issue_operational_credential()
+    awaits it exactly once, on its own first real call, using this
+    agent's CURRENT verification method from its DID Document
+    (Postgres) instead of the stale "{holder_did}#key-1" default. This
+    was previously a known gap here (resolved only at the package
+    level, not wired into this specific file); now closed for free —
+    no code change needed in this file at all, since this call never
+    passed verification_method_id explicitly to begin with. Still
+    requires IDENTITY_PG_DSN configured in this service's own .env for
+    the resolution to find anything; degrades gracefully (with a
+    logged warning) to the old default otherwise. Restarting this
+    service after a rotation still required (signing KEY material
+    itself stays fixed for the process lifetime) — see
+    stls_id_delegation.py's DelegationManager/load_delegation_manager()
+    docstrings for the full rationale."""
     global _delegation_manager
     if _delegation_manager is not None:
         return _delegation_manager

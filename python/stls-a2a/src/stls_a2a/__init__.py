@@ -1,5 +1,5 @@
 from .stls_a2a_transport import SecureA2ATransport, A2AMessage
-from .stls_a2a_adapters_model import AgentResponse, verified_identity
+from .stls_a2a_adapters_model import AgentResponse, verified_identity, ERR_SESSION_EXPIRED
 from .stls_a2a_integration import (
     SecureA2ATransportAdapter,
     create_secure_a2a_endpoint,
@@ -51,4 +51,5 @@ from .stls_a2a_secure_remote import (
     STLSHttpxTransport,
     ContextualSecureRemoteA2aAgent,
     identity_challenge_from_response,
+    looks_like_session_expired,
 )

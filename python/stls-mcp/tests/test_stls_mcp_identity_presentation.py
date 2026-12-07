@@ -339,6 +339,81 @@ async def test_client_no_handler_configured_gives_up_like_before():
     assert verifier.calls == []
 
 
+@pytest.mark.asyncio
+async def test_client_retries_identity_challenge_again_after_session_expiry():
+    """
+    Regression: the identity retry must not be "used up" permanently by
+    an OLD session — a session-expiry retry hands the request a
+    brand-new session_id that has never presented an identity, so it
+    must get its own identity-challenge retry even if the old session
+    already used one. Found in production against
+    samples/server/sofia-admin's sofia-redis sub-agent
+    (REQUIRE_IDENTITY_PRESENTATION=true + a short
+    SESSION_KEY_MAX_AGE_SECONDS): identity-challenge -> session-expired
+    (on that same, already-stale session) -> re-handshake -> the NEW
+    session's own identity-challenge-required 401 propagated all the
+    way to the caller instead of being retried, because _identity_retried
+    was incorrectly carried forward from the old session. Same bug,
+    same fix, as stls-a2a's STLSHttpxTransport (see that package's
+    CHANGELOG, 0.1.20).
+
+    The real _AuthGateASGI naturally reproduces the exact failure mode
+    here without any special-cased fake: its _identity_challenges cache
+    is keyed by session_id, so a brand-new SID2 (born from the
+    rehandshake) has no cached challenge of its own — the gate issues a
+    FRESH challenge for SID2 and denies the stale SID1-signed header
+    outright, never even calling verify_request(). Only a client that
+    retries AGAIN picks up that fresh challenge and succeeds.
+    """
+    cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
+    # SID1 deliberately NOT put into the cache: simulates an
+    # already-expired (idle-TTL or max-age) session the client doesn't
+    # know about yet — same setup as test_stls_mcp_transport_retry.py's C02.
+    old_transport = StlsTransport(session_key=KEY1, session_id=SID1)
+
+    middleware = StlsMcpMiddleware(_echo_plain_app, cache)
+    verifier = FakeIdentityVerifier(ok=True)
+    app = wrap_with_auth(middleware, identity_verifier=verifier)
+    inner = httpx.ASGITransport(app=app)
+
+    SID2 = "session-identity-bbbb"
+    KID2 = "kid-identity-bbb"
+    KEY2 = b"\x02" * 32
+
+    rehandshake_calls = 0
+
+    async def _rehandshake():
+        nonlocal rehandshake_calls
+        rehandshake_calls += 1
+        new_transport = StlsTransport(session_key=KEY2, session_id=SID2)
+        cache.put(SID2, KID2, KEY2)  # what a real handshake does server-side
+        return SID2, new_transport
+
+    seen_challenges: list[str] = []
+
+    def handler(challenge: str) -> dict:
+        seen_challenges.append(challenge)
+        return {"X-STLS-Identity-Presentation": "ZmFrZS12cA=="}
+
+    client_transport = StlsHttpxTransport(
+        SID1, old_transport, inner_transport=inner,
+        rehandshake=_rehandshake, identity_challenge_handler=handler,
+    )
+
+    response = await client_transport.handle_async_request(
+        _request({"jsonrpc": "2.0", "method": "ping", "id": 1})
+    )
+
+    assert response.status_code == 200
+    # Once for the old (stale) session, once more for the brand-new one
+    # born from the session-expiry re-handshake — NOT collapsed into one.
+    assert len(seen_challenges) == 2
+    assert rehandshake_calls == 1
+    assert client_transport._session_id == SID2
+    decoded = json.loads(response.content)
+    assert decoded["result"]["method"] == "ping"
+
+
 def test_looks_like_identity_challenge_required_distinguishes_session_expired():
     from stls_mcp.stls_mcp_constants import ERR_SESSION_EXPIRED
     from stls_mcp.stls_mcp_transport import _looks_like_identity_challenge_required

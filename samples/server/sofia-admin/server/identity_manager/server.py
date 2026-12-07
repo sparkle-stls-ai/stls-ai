@@ -30,15 +30,7 @@ from stls_a2a import (
     ApiKeyManagerGroup,
     default_audit_hook,
 )
-from stls_identity import (
-    RequestPresentationVerifier,
-    Sentinel,
-    bootstrap_signing_key,
-    current_verification_method,
-    decode_multibase_ed25519_public_key,
-    fetch_remote_credential_status,
-    make_did_document_holder_key_resolver,
-)
+from stls_identity import request_presentation_verifier_from_env
 
 # ---------------------------------------------------------------------------
 # Global configuration
@@ -90,84 +82,21 @@ managers = (
 # Identity verifier (issue #45)
 # ---------------------------------------------------------------------------
 #
-# BUGFIX: this used to build everything — including the coordinator's
-# key, resolved via tools_identity._deps(), which owns an asyncpg pool —
-# with a bare asyncio.run() call BEFORE uvicorn.run() ever starts the
-# real event loop. _deps() caches its _Deps singleton (including that
-# pool) at module level in tools_identity.py; every OTHER caller (every
-# ADK tool function) only ever calls it from within a request-handling
-# coroutine already running on uvicorn's own loop. Pre-empting that
-# cache from a throwaway asyncio.run() loop bound the pool to a loop
-# that closes the instant this function returns — poisoning the SAME
-# cached singleton for the rest of the process's lifetime. Silent
-# symptom: did_store.get() never found the coordinator's DID Document
-# (despite bootstrap_coordinator_identity.py having published it
-# correctly), so its key never made it into trusted_keys — "unknown or
-# untrusted holder" even with a real, matching DID Document in Postgres.
-#
-# Fix: only the Authority's own key is resolved synchronously here
-# (IdentityKeystoreFactory.build() + bootstrap_signing_key() are both
-# fully sync, no event loop involved at all — confirmed in
-# stls_id_keystore.py). The coordinator's key is resolved later, inside
-# lifespan() below, which runs on uvicorn's REAL event loop before the
-# app starts serving traffic — the same loop _deps() will keep using
-# for every actual request afterward. trusted_keys is a single shared
-# dict mutated in place; Sentinel stores the reference, not a copy
-# (stls_id_verifier.py), so updating it after Sentinel's own
-# construction still takes effect.
-
-def _build_identity_verifier() -> tuple[RequestPresentationVerifier | None, dict | None]:
-    if not REQUIRE_IDENTITY_PRESENTATION:
-        logger.info("REQUIRE_IDENTITY_PRESENTATION=false — identity_verifier is None, hook fully disabled.")
-        return None, None
-
-    from stls_identity import IdentityKeystoreFactory, PostgresDIDDocumentStore
-    from tools_identity import _AUTHORITY_VM_ID, _GOVERNING_AUTHORITY_AGENT_ID, _GOVERNING_AUTHORITY_HOST
-
-    keystore = IdentityKeystoreFactory.build()
-    _, authority_pub, _ = bootstrap_signing_key(_GOVERNING_AUTHORITY_AGENT_ID, keystore)
-    trusted_keys = {_AUTHORITY_VM_ID: authority_pub}
-
-    # Issue #42: resolves an agent's OWN rotated key straight from its
-    # DID Document when it isn't in trusted_keys. Deliberately a SEPARATE
-    # PostgresDIDDocumentStore instance, not tools_identity.py's
-    # _deps()-cached one — that cached pool is bound to whichever event
-    # loop first awaits it (see this module's own bugfix comment above);
-    # this resolver's first use always happens inside a real request, on
-    # uvicorn's real loop, same as any other per-request DB call, so a
-    # second pool here is simpler than coordinating with that cache.
-    did_store = PostgresDIDDocumentStore(dsn=os.environ.get("IDENTITY_PG_DSN", ""))
-    holder_key_resolver = make_did_document_holder_key_resolver(
-        did_store, governing_authority_host=_GOVERNING_AUTHORITY_HOST,
-    )
-
-    sentinel = Sentinel(trusted_issuer_keys=trusted_keys, holder_key_resolver=holder_key_resolver)
-    verifier = RequestPresentationVerifier(sentinel, status_resolver=fetch_remote_credential_status)
-    return verifier, trusted_keys
-
-
-async def _populate_coordinator_key(trusted_keys: dict) -> None:
-    """Adds the coordinator's own verification key to trusted_keys —
-    called from lifespan(), i.e. on uvicorn's real event loop, the only
-    loop _deps()'s cached asyncpg pool should ever see."""
-    from tools_identity import IDENTITY_AGENT_ID, _deps
-
-    d = await _deps()
-    coordinator_doc = await d.did_store.get(IDENTITY_AGENT_ID)
-    if coordinator_doc is None:
-        logger.warning(
-            "REQUIRE_IDENTITY_PRESENTATION=true but %r has no published DID yet — "
-            "run bootstrap_coordinator_identity.py first. Every presentation will "
-            "fail closed with 'unknown or untrusted holder' until then.",
-            IDENTITY_AGENT_ID,
-        )
-        return
-    # current_verification_method(), not verification_method[0]: after a
-    # key rotation (issue #42) the oldest entry sits at index 0, not the
-    # current one — indexing by position would (re)trust a closed key.
-    vm = current_verification_method(coordinator_doc)
-    trusted_keys[vm.id] = decode_multibase_ed25519_public_key(vm.public_key_multibase)
-    logger.info("Identity verifier: trusted coordinator key loaded (%s).", vm.id)
+# Used to be a bespoke _build_identity_verifier()/_populate_coordinator_key()
+# pair (pre-dating request_presentation_verifier_from_env(), see that
+# function's own docstring) that pre-populated the coordinator's
+# verification key into a trusted_keys dict ONCE, in lifespan(), at
+# process startup — and NEVER refreshed it again. Found in production
+# during a key-rotation test: this agent kept ACCEPTING the
+# coordinator's presentations signed with its OLD, now-rotated-out key,
+# while keys_management/redis/grantor_agent (already on
+# request_presentation_verifier_from_env(), which resolves the holder's
+# key live from its DID Document on every single verification, never
+# caching it) correctly rejected the same stale signature with a 401.
+# Switched to the same shared helper for consistency — no more
+# special-casing the coordinator's key, no more silent, indefinite
+# trust in a key that's since been rotated out.
+_identity_verifier = request_presentation_verifier_from_env()
 
 
 # ---------------------------------------------------------------------------
@@ -176,26 +105,17 @@ async def _populate_coordinator_key(trusted_keys: dict) -> None:
 
 def build_app() -> FastAPI:
 
-    identity_verifier, trusted_keys = _build_identity_verifier()
-
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         """
         Starts all managers at the beginning, stops them at shutdown.
         ApiKeyManagerGroup handles start/stop in order with a single call.
-
-        Also resolves the coordinator's trusted key here (issue #45),
-        not before uvicorn.run() — see _build_identity_verifier()'s
-        module-level comment for why that ordering matters.
         """
         logger.info(
             "Starting ApiKeyManagerGroup (%d managers: %s)…",
             len(managers),
             ", ".join(managers._managers),
         )
-
-        if trusted_keys is not None:
-            await _populate_coordinator_key(trusted_keys)
 
         async with managers:
             yield                   # ← app running
@@ -219,7 +139,7 @@ def build_app() -> FastAPI:
         base_url=BASE_URL, # needed to build the agent card with the correct URL
         framework="google-adk",
         api_key_manager=pg_manager,
-        identity_verifier=identity_verifier,
+        identity_verifier=_identity_verifier,
         # Issue #80 point 4 would close the plain /agents/sofia-identity/
         # endpoint once a verifier is configured — left enabled for now
         # per explicit instruction, revisit later.
