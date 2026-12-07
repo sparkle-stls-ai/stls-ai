@@ -7,6 +7,37 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [1.0.6] — 2026-12-07
+
+### Fixed
+- `python/secure_transport.py` (the sidecar every secure call to an agent,
+  e.g. `samples/server/sofia-admin`'s coordinator, goes through) had no
+  handling at all for `ERR_SESSION_EXPIRED` (-32004): a 401 shaped that way
+  fell through `identity_challenge_from_response()` (which, by design,
+  returns `None` for it — that error justifies a re-handshake, not an
+  identity retry) straight into `raise`, surfacing as an unrecovered 502
+  all the way to the browser. This is architecturally separate from
+  `STLSHttpxTransport` (`stls_a2a`'s own transport, used by
+  `ContextualSecureRemoteA2aAgent`/google-adk callers): this sidecar talks
+  to `SecureA2ATransportAdapter` directly and had its own, independent,
+  hand-rolled retry layer that only covered cold-start 503s and
+  `ERR_IDENTITY_CHALLENGE_REQUIRED` — never session expiry, by the idle
+  TTL or by `SESSION_KEY_MAX_AGE_SECONDS` (issue #6).
+  `_send_with_identity_retry()`/`_stream_with_identity_retry()` now check
+  for `ERR_SESSION_EXPIRED` first (same order as `STLSHttpxTransport`'s
+  own `_handle_sync()`/`_open_stream()`) and re-handshake once via a new
+  `_rehandshake_session()` — a fresh key from `KeySessionProviderFactory`
+  for `base`/`arqit_py`, a fresh KEM for `pqc` — before retrying, with
+  `identity_retried` reset to `False` across that re-handshake (the new
+  session has never presented an identity, regardless of whether the old
+  one already used its one identity retry — carrying the flag forward is
+  exactly the bug just found and fixed in `stls_a2a`'s own
+  `STLSHttpxTransport`; see that package's CHANGELOG, [0.1.20]).
+  Needed the `stls_a2a` package's `looks_like_session_expired()` and
+  `ERR_SESSION_EXPIRED`, newly exported from its root for this exact
+  purpose (mirroring `identity_challenge_from_response()`, already public
+  for the same reason) — requires `stls_a2a>=0.1.20`.
+
 ## [1.0.5] — 2026-12-05
 
 ### Added

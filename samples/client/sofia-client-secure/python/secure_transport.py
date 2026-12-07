@@ -86,11 +86,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from stls_a2a import (
+    ERR_SESSION_EXPIRED,
     KeySessionProvider,
     KeySessionProviderFactory,
     SecureA2ATransportAdapter,
     create_pqc_a2a_transport,
     identity_challenge_from_response,
+    looks_like_session_expired,
 )
 from stls_identity import identity_challenge_handler_from_env
 import httpx
@@ -144,52 +146,109 @@ async def _maybe_await(value):
     return value
 
 
+async def _rehandshake_session(session_id: str, agent_name: str | None, target_url: str) -> KeySession:
+    """
+    Re-establishes session_id's key material after the agent at
+    target_url has reported ERR_SESSION_EXPIRED (-32004) — e.g. its own
+    idle TTL, or SESSION_KEY_MAX_AGE_SECONDS (issue #6). Both are
+    entirely independent of this service's own SESSION_CACHE_TTL: that
+    one only governs how long THIS cache entry survives, not whether
+    the server still accepts the key inside it, so a session can look
+    perfectly valid here and still be rejected there.
+
+    base/arqit_py: fetches a brand-new key_identifier/key_data from
+    KeySessionProviderFactory, same call as the original /secure/connect.
+    pqc: re-runs the KEM handshake from scratch — the old session_key
+    cannot be revived (see ERR_SESSION_EXPIRED's own docstring on why
+    PQC has no deterministic key regeneration).
+
+    Replaces the cached entry under the SAME session_id, so every other
+    in-flight caller using this session_id also picks up the fresh key
+    on its own next call.
+    """
+    if _KEY_PROVIDER == "pqc":
+        placeholder = KeySession(key_identifier="", key_data=b"", agent_name=agent_name)
+        await _cache.save(session_id, placeholder)
+        return await _ensure_pqc_session(session_id, target_url, placeholder)
+    return await _init_key_session(session_id, agent_name)
+
+
 async def _send_with_identity_retry(
-    build_adapter, payload: dict[str, Any], extra_headers: dict[str, str] | None,
+    session_id: str, target_url: str, payload: dict[str, Any], extra_headers: dict[str, str] | None,
 ) -> dict[str, Any]:
     """
     Wraps SecureA2ATransportAdapter.send_secure_message() with the same
-    "sign the challenge and retry once" dance STLSHttpxTransport
-    already does internally (stls_a2a_secure_remote.py) — needed here
-    because SecureA2ATransportAdapter itself has no identity-retry
-    logic of its own, it's the low-level, headers-driven adapter this
-    service builds fresh on every call.
+    two retries STLSHttpxTransport does internally
+    (stls_a2a_secure_remote.py) — needed here because
+    SecureA2ATransportAdapter itself has neither on its own, it's the
+    low-level, headers-driven adapter this service builds fresh on
+    every attempt: re-handshake once on ERR_SESSION_EXPIRED (checked
+    FIRST — same order as STLSHttpxTransport._handle_sync()), then
+    sign-and-retry once on ERR_IDENTITY_CHALLENGE_REQUIRED.
 
-    build_adapter: zero-arg callable returning a fresh
-        SecureA2ATransportAdapter — a retry needs a NEW adapter
-        (previous one may have consumed its single-use session key
-        material), not the same instance reused.
+    identity_retried resets to False after a session retry: the fresh
+    session born from the re-handshake has never presented an identity,
+    regardless of whether the old (now-defunct) session already used
+    its one identity retry earlier in this same call — see
+    stls_a2a_secure_remote.py's own fix/comment for the production
+    incident this exact flag-carry bug caused there.
     """
-    try:
-        return await build_adapter().send_secure_message(payload, extra_headers=extra_headers)
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code != 401 or _identity_challenge_handler is None:
-            raise
-        challenge = await identity_challenge_from_response(exc.response)
-        if challenge is None:
-            raise
-        logger.info("secure_send: identity presentation required, signing and retrying")
-        identity_headers = await _maybe_await(_identity_challenge_handler(challenge))
-        return await build_adapter().send_secure_message(
-            payload, extra_headers={**(extra_headers or {}), **identity_headers},
+    headers = extra_headers
+    session_retried = False
+    identity_retried = False
+    while True:
+        session = await _get_session(session_id)
+        adapter = SecureA2ATransportAdapter(
+            session_key=session.key_data, session_id=session.key_identifier, base_url=target_url,
         )
+        try:
+            return await adapter.send_secure_message(payload, extra_headers=headers)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 401:
+                raise
+            if not session_retried and looks_like_session_expired(exc.response):
+                logger.info(
+                    "secure_send: session_id=%s expired server-side, re-handshaking and retrying", session_id,
+                )
+                await _rehandshake_session(session_id, session.agent_name, target_url)
+                session_retried = True
+                identity_retried = False
+                continue
+            if not identity_retried and _identity_challenge_handler is not None:
+                challenge = await identity_challenge_from_response(exc.response)
+                if challenge is not None:
+                    logger.info("secure_send: identity presentation required, signing and retrying")
+                    identity_headers = await _maybe_await(_identity_challenge_handler(challenge))
+                    headers = {**(headers or {}), **identity_headers}
+                    identity_retried = True
+                    continue
+            raise
 
 
 async def _stream_with_identity_retry(
-    build_adapter, payload: dict[str, Any], stream_timeout: float,
+    session_id: str, target_url: str, payload: dict[str, Any], stream_timeout: float,
     extra_headers: dict[str, str] | None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """
-    Streaming counterpart of _send_with_identity_retry() — same
-    constraint as STLSHttpxTransport._open_stream(): the identity check
-    runs server-side BEFORE the SSE response ever opens, so a 401
-    surfaces as a plain httpx.HTTPStatusError on the FIRST chunk, never
-    as a later in-stream "error" event. Retried at most once.
+    Streaming counterpart of _send_with_identity_retry(). Same
+    asymmetry as STLSHttpxTransport._open_stream(): the identity check
+    runs server-side BEFORE the SSE response ever opens, so it surfaces
+    as a plain httpx.HTTPStatusError on the first chunk — but
+    ERR_SESSION_EXPIRED can also happen deeper in request processing,
+    after the 200 SSE response already committed, so it surfaces as a
+    normal yielded {"event": "error", "code": ERR_SESSION_EXPIRED}
+    chunk instead of an exception. Both retried at most once each, same
+    identity_retried reset after a session retry as the sync path above.
     """
     headers = extra_headers
+    session_retried = False
     identity_retried = False
     while True:
-        agen = build_adapter().stream_secure_message(
+        session = await _get_session(session_id)
+        adapter = SecureA2ATransportAdapter(
+            session_key=session.key_data, session_id=session.key_identifier, base_url=target_url,
+        )
+        agen = adapter.stream_secure_message(
             payload, stream_timeout=stream_timeout, extra_headers=headers,
         )
         try:
@@ -210,6 +269,23 @@ async def _stream_with_identity_retry(
                     identity_retried = True
                     continue
             raise
+
+        if (
+            not session_retried
+            and first_chunk.get("event") == "error"
+            and first_chunk.get("code") == ERR_SESSION_EXPIRED
+        ):
+            logger.info(
+                "secure_stream: session_id=%s expired server-side (first SSE event), "
+                "re-handshaking and retrying", session_id,
+            )
+            aclose = getattr(agen, "aclose", None)
+            if aclose is not None:
+                await aclose()
+            await _rehandshake_session(session_id, session.agent_name, target_url)
+            session_retried = True
+            identity_retried = False
+            continue
 
         yield first_chunk
         async for chunk in agen:
@@ -625,17 +701,10 @@ async def secure_send(req: SecureCallRequest, request: Request) -> dict[str, Any
 
     extra_headers = {"X-API-Key": req.api_key} if req.api_key else None
 
-    def _build_adapter() -> SecureA2ATransportAdapter:
-        return SecureA2ATransportAdapter(
-            session_key=session.key_data,
-            session_id=session.key_identifier,
-            base_url=req.url,
-        )
-
     try:
         safe_payload = {**req.payload, "id": 1}
         response: dict[str, Any] = await _call_with_retry(
-            lambda: _send_with_identity_retry(_build_adapter, safe_payload, extra_headers),
+            lambda: _send_with_identity_retry(req.session_id, req.url, safe_payload, extra_headers),
             request, deadline, f"secure_send session_id={req.session_id}",
         )
         if response.get("error"):
@@ -670,17 +739,10 @@ async def secure_stream(req: SecureCallRequest, request: Request) -> StreamingRe
 
     extra_headers = {"X-API-Key": req.api_key} if req.api_key else None
 
-    def _build_adapter() -> SecureA2ATransportAdapter:
-        return SecureA2ATransportAdapter(
-            session_key=session.key_data,
-            session_id=session.key_identifier,
-            base_url=req.url,
-        )
-
     async def _open_stream(payload: dict[str, Any]):
         # The connection to the agent opens on the first chunk: retrying is safe
         # only up to there.
-        agen = _stream_with_identity_retry(_build_adapter, payload, 180.0, extra_headers)
+        agen = _stream_with_identity_retry(req.session_id, req.url, payload, 180.0, extra_headers)
         try:
             return agen, [await agen.__anext__()]
         except StopAsyncIteration:

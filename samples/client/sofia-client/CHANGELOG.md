@@ -7,6 +7,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [1.0.6] — 2026-12-07
+
+Version bump only, to stay aligned with `sofia-client-secure` 1.0.6 —
+no code change here. That release fixed a missing session-expiry
+re-handshake in `secure_transport.py`'s `_send_with_identity_retry()`/
+`_stream_with_identity_retry()`; this sample has no such file (it talks
+to plain `/a2a` agents directly over `fetch`, no Python secure-transport
+sidecar, no STLS session at all — see this twin's own `src/api/client.ts`),
+so there's nothing here for that fix to apply to.
+
 ## [1.0.5] — 2026-12-05
 
 Ports the same auth-hardening fixes made to `sofia-client-secure` 1.0.5
