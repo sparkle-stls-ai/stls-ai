@@ -7,6 +7,36 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.20] — 2026-12-07
+
+### Fixed
+- `STLSHttpxTransport`'s client-side retry logic could permanently
+  deny a brand-new session its own, legitimately-needed
+  identity-challenge retry. The bug: when a session-expiry retry
+  fires (`ERR_SESSION_EXPIRED`, -32004 — the session is invalidated
+  and a fresh one is re-handshaked from scratch), the `_identity_retried`
+  flag from the OLD, now-defunct session was carried forward into the
+  recursive call for the NEW session. A new session has never
+  presented an identity, regardless of whether the old one already
+  used its one identity-challenge retry earlier in the same call
+  chain — but with the stale flag already `True`, the new session's
+  own `ERR_IDENTITY_CHALLENGE_REQUIRED` (-32005) 401 was no longer
+  retried and propagated straight to the caller instead.
+  Reproduced against `samples/server/sofia-admin`'s `sofia-redis`
+  sub-agent (`REQUIRE_IDENTITY_PRESENTATION=true` combined with a
+  short `SESSION_KEY_MAX_AGE_SECONDS`, issue #6), where it surfaced as
+  an intermittent, user-visible `HTTP 401` from the ADK coordinator
+  that a manual retry of the same request "fixed" by chance (the
+  re-handshake on the manual retry got its own, fresh
+  `_identity_retried=False`). Not specific to
+  `SESSION_KEY_MAX_AGE_SECONDS`: ordinary idle-TTL session expiry
+  combined with `REQUIRE_IDENTITY_PRESENTATION=true` could trigger the
+  same bug, just far less reliably.
+  Both the sync (`_handle_sync()`) and SSE (`_open_stream()`) retry
+  paths now reset `_identity_retried=False` on every session-expiry
+  retry, instead of carrying the old session's value forward.
+  (`src/stls_a2a/stls_a2a_secure_remote.py`)
+
 ## [0.1.19] — 2026-12-03
 
 ### Fixed

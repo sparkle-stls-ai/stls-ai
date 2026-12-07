@@ -591,15 +591,26 @@ class STLSHttpxTransport(httpx.AsyncBaseTransport):
             if (
                 exc.response.status_code == 401
                 and not _retried
-                and _looks_like_session_expired(exc.response)
+                and looks_like_session_expired(exc.response)
             ):
                 logger.info(
                     "STLSHttpxTransport: session expired toward %s, re-handshaking and retrying", base_url
                 )
                 self._sessions.invalidate(base_url)
+                # _identity_retried resets to False, not carried forward:
+                # the NEW session born from this re-handshake has never
+                # presented an identity, regardless of whether the OLD
+                # (now-defunct) session already used its one identity
+                # retry earlier in this same call chain. Carrying the
+                # old value forward made a session that needed BOTH an
+                # identity retry and a session-expiry retry (in that
+                # order) permanently unable to get the identity retry it
+                # still needed on the new session — the 401 then
+                # propagated all the way to the caller instead of being
+                # retried transparently.
                 return await self._handle_sync(
                     request, base_url, payload, headers,
-                    _retried=True, _identity_retried=_identity_retried,
+                    _retried=True, _identity_retried=False,
                 )
 
             if (
@@ -711,9 +722,12 @@ class STLSHttpxTransport(httpx.AsyncBaseTransport):
             aclose = getattr(agen, "aclose", None)
             if aclose is not None:
                 await aclose()
+            # Same reset as _handle_sync's own session-expiry branch —
+            # see that one's comment for why _identity_retried must NOT
+            # be carried forward across a session re-handshake.
             return await self._open_stream(
                 base_url, payload, headers,
-                _retried=True, _identity_retried=_identity_retried,
+                _retried=True, _identity_retried=False,
             )
 
         return first_chunk, agen
@@ -806,11 +820,19 @@ def _sse_line(event_type: str, payload: dict, rpc_id: Any) -> bytes:
     return f"event: {event_type}\ndata: {data}\n\n".encode("utf-8")
 
 
-def _looks_like_session_expired(response: httpx.Response) -> bool:
+def looks_like_session_expired(response: httpx.Response) -> bool:
     """
     Recognizes a 401 response as ERR_SESSION_EXPIRED (-32004) rather than
     an authentication 401 (invalid API key) — only the former justifies
     an automatic retry after re-handshake.
+
+    Public (exported from the package root) for the same reason
+    identity_challenge_from_response() is: STLSHttpxTransport isn't the
+    only caller that needs this 401 recognized — any client built
+    directly on SecureA2ATransportAdapter (which, like the identity
+    retry, has no session-expiry retry logic of its own) needs the same
+    recognition to implement that retry itself — see
+    samples/client/sofia-client-secure/python/secure_transport.py.
     """
     try:
         body = response.json()
