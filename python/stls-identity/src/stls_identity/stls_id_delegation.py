@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from typing import Awaitable, Callable
 
 import base58
 import rfc8785
@@ -73,6 +74,7 @@ from .stls_id_models import (
     OperationalCredential,
     OperationalCredentialSubject,
 )
+from .stls_id_presentation import resolve_current_verification_method_id
 from .stls_id_status import StatusListManager
 
 DEFAULT_OPERATIONAL_VALIDITY = dt.timedelta(days=30)
@@ -88,6 +90,17 @@ class DelegationManager:
     the Grantor's own signing key: the same Ed25519 key that key's DID
     Document already advertises, obtained the same way as any other
     agent's — via bootstrap_signing_key() / the identity keystore.
+
+    VERIFICATION METHOD ID AFTER A KEY ROTATION (issue #42): same lazy-
+    resolution mechanism as IdentityPresenter (stls_id_presentation.py)
+    — pass `verification_method_id_resolver` (a zero-arg async
+    callable) to have it resolved HERE, lazily, the first time
+    issue_operational_credential() actually runs (always from inside a
+    real async call), instead of eagerly at construction time (plain
+    module-import time for a long-running Grantor process, no event
+    loop available). Resolved once and cached for this manager's whole
+    lifetime — load_delegation_manager() below wires this
+    automatically whenever the caller omits verification_method_id.
     """
 
     def __init__(
@@ -99,6 +112,7 @@ class DelegationManager:
         status_list_manager: StatusListManager,
         status_list_publish_url: str,
         audit_hook: AuditHook | None = None,
+        verification_method_id_resolver: Callable[[], Awaitable[str | None]] | None = None,
     ):
         self._grantor_did = grantor_did
         self._signing_key = grantor_signing_key
@@ -106,6 +120,8 @@ class DelegationManager:
         self._status = status_list_manager
         self._status_list_url = status_list_publish_url
         self._audit_hook: AuditHook = audit_hook or default_audit_hook()
+        self._verification_method_id_resolver = verification_method_id_resolver
+        self._verification_method_id_resolved = False
 
     async def issue_operational_credential(
         self,
@@ -178,6 +194,12 @@ class DelegationManager:
                 "grantor_identity_credential is outside its validity window — "
                 "a Grantor cannot delegate on an expired identity credential"
             )
+
+        if self._verification_method_id_resolver is not None and not self._verification_method_id_resolved:
+            resolved = await self._verification_method_id_resolver()
+            if resolved is not None:
+                self._vm_id = resolved
+            self._verification_method_id_resolved = True
 
         status_index = await self._status.allocate_index()
 
@@ -272,23 +294,17 @@ def load_delegation_manager(
             DID locally (domain_and_path_to_did() is a pure function,
             no I/O).
         verification_method_id: the CURRENT verification method id to
-            sign delegations with, if the caller already knows it (e.g.
-            via current_verification_method() on this agent's own
-            DIDDocument, resolved separately — this function stays
-            sync and never touches DIDDocumentStoreBase itself).
-            Defaults to "{holder_did}#key-1", correct for a Grantor
-            that has never rotated its key (issue #42) but WRONG the
-            moment it has: a DelegationManager built with a stale id
-            signs real Operational Credentials with a verification
-            method a verifier will find CLOSED (valid_until already
-            in the past) at the signature's own timestamp, failing
-            verification outright — not a timing edge case, a Grantor
-            that silently cannot delegate anymore after rotating.
-            Matters most for a long-running Grantor agent process
-            (built once at startup, cached — see
-            samples/server/sofia-admin/server/grantor_agent/
-            tools_delegation.py) that might outlive a rotation of its
-            own key without restarting.
+            sign delegations with, if the caller already knows it.
+            Omitted (the common case): resolved automatically and
+            lazily instead, the first time the returned manager's
+            issue_operational_credential() actually runs (see
+            DelegationManager's own docstring and
+            resolve_current_verification_method_id()) — correct even
+            right after this Grantor's key has been rotated, as long
+            as IDENTITY_PG_DSN is configured; degrades gracefully
+            (with a logged warning) to the "{holder_did}#key-1"
+            default otherwise, identical to this function's old
+            behavior.
 
     Returns:
         None if the agent has no signing key yet, no cached credential
@@ -309,6 +325,12 @@ def load_delegation_manager(
     if "grantor" not in credential.credential_subject.roles:
         return None
 
+    verification_method_id_resolver = None
+    if verification_method_id is None:
+        async def _resolve_verification_method_id() -> str | None:
+            return await resolve_current_verification_method_id(agent_id)
+        verification_method_id_resolver = _resolve_verification_method_id
+
     holder_did = domain_and_path_to_did(governing_authority_host, "agents", agent_id)
     return DelegationManager(
         grantor_did=holder_did,
@@ -317,4 +339,5 @@ def load_delegation_manager(
         status_list_manager=status_list_manager,
         status_list_publish_url=status_list_publish_url,
         audit_hook=audit_hook,
+        verification_method_id_resolver=verification_method_id_resolver,
     )

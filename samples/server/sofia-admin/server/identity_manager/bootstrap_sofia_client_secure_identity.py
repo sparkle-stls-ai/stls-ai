@@ -5,7 +5,7 @@ One-off setup (issue #42 follow-up): gives sofia-client-secure's own
 Python secure transport service (secure_transport.py) a DID +
 NetworkAuthorityCredential, so it can present a VerifiablePresentation
 to the coordinator once REQUIRE_IDENTITY_PRESENTATION=true there (see
-coordinator/server.py's own _build_identity_verifier()).
+coordinator/server.py's own request_presentation_verifier_from_env()).
 
 Run manually, once, from this directory (same env as server.py — real
 Postgres/Redis, per .env):

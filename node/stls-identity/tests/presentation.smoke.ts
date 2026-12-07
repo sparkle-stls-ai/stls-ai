@@ -342,3 +342,52 @@ function makeFixtureCredential(): NetworkAuthorityCredential {
 
   console.log("OK: T09 loadIdentityPresenter() picks up a reissued credential live via the real factory");
 }
+
+// T10/T11 — IdentityPresenter verificationMethodId lazy resolution
+// (issue #42): resolved on the FIRST onChallenge() call (never at
+// construction — there is no event loop there) and then cached, same
+// reasoning as credentialRefresh above but for the verification
+// method label instead of the credential content.
+{
+  const holder = ed25519.keygen();
+  const holderDid = "did:web:sofia.sparkle.example.com:agents:087";
+  const holderVmId = `${holderDid}#key-1`;
+  const credential = makeFixtureCredential();
+
+  let calls = 0;
+  const presenter = new IdentityPresenter(
+    holderDid, holder.secretKey, holderVmId, [credential], undefined,
+    async () => {
+      calls += 1;
+      return `${holderDid}#key-2`;
+    },
+  );
+
+  const headers1 = await presenter.onChallenge("challenge-0042-a");
+  const decoded1 = JSON.parse(Buffer.from(headers1[PRESENTATION_HEADER], "base64").toString("utf-8"));
+  assert.equal(decoded1.proof.verificationMethod, `${holderDid}#key-2`);
+
+  const headers2 = await presenter.onChallenge("challenge-0042-b");
+  const decoded2 = JSON.parse(Buffer.from(headers2[PRESENTATION_HEADER], "base64").toString("utf-8"));
+  assert.equal(decoded2.proof.verificationMethod, `${holderDid}#key-2`);
+  assert.equal(calls, 1); // resolved once, not on every challenge
+
+  console.log("OK: T10 IdentityPresenter resolves verificationMethodId lazily, once, on first challenge");
+}
+{
+  const holder = ed25519.keygen();
+  const holderDid = "did:web:sofia.sparkle.example.com:agents:087";
+  const holderVmId = `${holderDid}#key-1`;
+  const credential = makeFixtureCredential();
+
+  const presenter = new IdentityPresenter(
+    holderDid, holder.secretKey, holderVmId, [credential], undefined,
+    async () => undefined,
+  );
+
+  const headers = await presenter.onChallenge("challenge-0042-c");
+  const decoded = JSON.parse(Buffer.from(headers[PRESENTATION_HEADER], "base64").toString("utf-8"));
+  assert.equal(decoded.proof.verificationMethod, holderVmId);
+
+  console.log("OK: T11 IdentityPresenter falls back to the default verificationMethodId when the resolver returns undefined");
+}

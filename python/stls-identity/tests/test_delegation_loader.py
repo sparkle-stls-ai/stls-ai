@@ -122,3 +122,65 @@ async def test_full_roundtrip_issues_a_real_operational_credential(_memory_facto
     assert op_credential.issuer == "did:web:ga.example.com:agents:grantor-1"
     assert op_credential.proof is not None
     assert op_credential.credential_subject.scope == {"action": "cross-connect-activate", "facility_code": "MI1"}
+
+
+async def test_load_delegation_manager_resolves_verification_method_id_when_omitted(_memory_factories, monkeypatch):
+    keystore, cache = _memory_factories
+    bootstrap_signing_key("grantor-1", keystore)
+    credential = _make_credential(roles=["grantor"])
+    cache.set("grantor-1", credential)
+
+    async def _fake_resolver(agent_id: str) -> str:
+        assert agent_id == "grantor-1"
+        return "did:web:ga.example.com:agents:grantor-1#key-2"
+
+    monkeypatch.setattr(
+        "stls_identity.stls_id_delegation.resolve_current_verification_method_id",
+        _fake_resolver,
+    )
+
+    manager = load_delegation_manager(
+        "grantor-1", governing_authority_host="ga.example.com",
+        status_list_manager=_InMemoryStatusListManager(),
+        status_list_publish_url="https://ga.example.com/identity/status-list",
+    )
+    assert manager is not None
+
+    op_credential = await manager.issue_operational_credential(
+        grantor_identity_credential=credential,
+        requestor_did="did:web:ga.example.com:agents:requestor-1",
+        requestor_client_id="requestor-1",
+        scope={"action": "cross-connect-activate", "facility_code": "MI1"},
+    )
+    assert op_credential.proof.verification_method == "did:web:ga.example.com:agents:grantor-1#key-2"
+
+
+async def test_load_delegation_manager_explicit_verification_method_id_skips_resolver(_memory_factories, monkeypatch):
+    keystore, cache = _memory_factories
+    bootstrap_signing_key("grantor-1", keystore)
+    credential = _make_credential(roles=["grantor"])
+    cache.set("grantor-1", credential)
+
+    async def _resolver_should_never_be_called(agent_id: str) -> str:
+        raise AssertionError("resolver must not be called when verification_method_id is explicit")
+
+    monkeypatch.setattr(
+        "stls_identity.stls_id_delegation.resolve_current_verification_method_id",
+        _resolver_should_never_be_called,
+    )
+
+    manager = load_delegation_manager(
+        "grantor-1", governing_authority_host="ga.example.com",
+        status_list_manager=_InMemoryStatusListManager(),
+        status_list_publish_url="https://ga.example.com/identity/status-list",
+        verification_method_id="did:web:ga.example.com:agents:grantor-1#key-9",
+    )
+    assert manager is not None
+
+    op_credential = await manager.issue_operational_credential(
+        grantor_identity_credential=credential,
+        requestor_did="did:web:ga.example.com:agents:requestor-1",
+        requestor_client_id="requestor-1",
+        scope={"action": "cross-connect-activate", "facility_code": "MI1"},
+    )
+    assert op_credential.proof.verification_method == "did:web:ga.example.com:agents:grantor-1#key-9"

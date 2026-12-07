@@ -498,9 +498,12 @@ async def rotate_agent_identity(agent_id: str) -> dict:
     IdentityPresenter/DelegationManager for this agent_id (via
     load_identity_presenter()/load_delegation_manager(), e.g. the
     coordinator or a Grantor agent) keeps signing with the OLD key
-    until it is restarted, or rebuilt with the new_verification_method_id
-    this call returns — rotating here does not, by itself, reach a
-    process that already loaded the previous key.
+    until it is restarted — rotating here does not, by itself, reach a
+    process that already loaded the previous key. A plain restart is
+    now sufficient on its own: both loaders resolve the new
+    verification_method_id automatically and correctly on the first
+    real call after the restart (issue #42's follow-up fix — no need
+    to pass new_verification_method_id back in by hand anymore).
 
     Args:
         agent_id: the agent's identifier — must already be bootstrapped

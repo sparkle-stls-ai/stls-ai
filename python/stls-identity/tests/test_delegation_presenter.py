@@ -253,7 +253,7 @@ async def test_load_delegation_presenter_full_roundtrip_verifies_server_side(mon
     assert presenter is not None
 
     challenge = "chal-456"
-    headers = presenter.on_challenge(challenge)
+    headers = await presenter.on_challenge(challenge)
     assert list(headers.keys()) == ["X-STLS-Identity-Presentation"]
 
     vp = VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers["X-STLS-Identity-Presentation"])))
@@ -350,7 +350,7 @@ async def test_load_delegation_presenter_picks_up_a_reissued_delegation_live(mon
     })
 
     challenge_1 = "chal-90-op-a"
-    headers_1 = presenter.on_challenge(challenge_1)
+    headers_1 = await presenter.on_challenge(challenge_1)
     vp1 = VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_1["X-STLS-Identity-Presentation"])))
     await sentinel.verify_presentation_proof(vp1, expected_challenge=challenge_1)
     operational_1, _ = Sentinel.unpack_presentation(vp1)
@@ -363,7 +363,7 @@ async def test_load_delegation_presenter_picks_up_a_reissued_delegation_live(mon
     OperationalCredentialCacheFactory.build().set("requestor-1", reissued)
 
     challenge_2 = "chal-90-op-b"
-    headers_2 = presenter.on_challenge(challenge_2)
+    headers_2 = await presenter.on_challenge(challenge_2)
     vp2 = VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_2["X-STLS-Identity-Presentation"])))
     await sentinel.verify_presentation_proof(vp2, expected_challenge=challenge_2)
     operational_2, _ = Sentinel.unpack_presentation(vp2)

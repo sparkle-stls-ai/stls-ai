@@ -58,8 +58,10 @@ REQUIRE_IDENTITY_PRESENTATION = os.getenv("REQUIRE_IDENTITY_PRESENTATION", "fals
 # at import time: both IdentityKeystoreFactory.build() and
 # bootstrap_signing_key() are fully sync, and PostgresDIDDocumentStore's
 # pool is lazy (opened on first real request, on uvicorn's own loop) —
-# no lifespan deferral needed, unlike identity_manager/server.py's own
-# _populate_coordinator_key() special case.
+# no lifespan deferral needed — identity_manager/server.py used to
+# have its own, separate special case here (_populate_coordinator_key(),
+# a lifespan-deferred step), since replaced with this same call for
+# the same reason it never applied here (issue #42's follow-up).
 from stls_identity import request_presentation_verifier_from_env
 
 _identity_verifier = request_presentation_verifier_from_env()

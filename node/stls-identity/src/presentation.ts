@@ -24,9 +24,10 @@ import {
   toPydanticIsoString,
   type VerifiablePresentation,
 } from "./models.js";
-import { domainAndPathToDid } from "./did.js";
+import { currentVerificationMethod, domainAndPathToDid } from "./did.js";
 import { IdentityKeystoreFactory } from "./keystore.js";
 import { IdentityCredentialCacheFactory, OperationalCredentialCacheFactory } from "./credential-cache.js";
+import { PostgresDIDDocumentStore } from "./postgres-store.js";
 
 export interface BuildVerifiablePresentationArgs {
   holderDid: string;
@@ -123,15 +124,33 @@ export function attachIdentityPresentationHeader(
  * so this is not a breaking change for any real caller.
  */
 export class IdentityPresenter {
+  private verificationMethodIdResolved = false;
+
   constructor(
     private readonly holderDid: string,
     private readonly holderSigningKey: Uint8Array,
-    private readonly holderVerificationMethodId: string,
+    private holderVerificationMethodId: string,
     private readonly credentials?: (NetworkAuthorityCredential | OperationalCredential)[],
     private readonly credentialRefresh?: () =>
       | (NetworkAuthorityCredential | OperationalCredential)[]
       | null
       | Promise<(NetworkAuthorityCredential | OperationalCredential)[] | null>,
+    /**
+     * Resolves the CURRENT verification_method_id (issue #42) the
+     * FIRST time onChallenge() actually runs — never at construction
+     * time, typically plain module-import time with no event loop
+     * available (see loadIdentityPresenter()'s own comment). Cached
+     * after that for this presenter's whole lifetime: re-resolving on
+     * every single challenge would be an extra Postgres round trip
+     * per outbound A2A call for no benefit, since holderSigningKey
+     * itself stays fixed for the process lifetime too (rotating the
+     * actual signing key material still needs a restart, by design).
+     * Resolving once, lazily, on first use is what makes a RESTART
+     * actually pick up a rotation correctly. undefined result (not
+     * configured, or no DID Document on record) falls back to
+     * holderVerificationMethodId unchanged.
+     */
+    private readonly verificationMethodIdResolver?: () => Promise<string | undefined>,
   ) {
     if (credentials === undefined && credentialRefresh === undefined) {
       throw new Error("IdentityPresenter requires either credentials or credentialRefresh");
@@ -157,6 +176,13 @@ export class IdentityPresenter {
           "(revoked and not yet reissued?) — cannot answer this challenge.",
       );
     }
+    if (this.verificationMethodIdResolver !== undefined && !this.verificationMethodIdResolved) {
+      const resolved = await this.verificationMethodIdResolver();
+      if (resolved !== undefined) {
+        this.holderVerificationMethodId = resolved;
+      }
+      this.verificationMethodIdResolved = true;
+    }
     const vp = buildVerifiablePresentation({
       holderDid: this.holderDid,
       holderSigningKey: this.holderSigningKey,
@@ -174,9 +200,14 @@ export interface LoadIdentityPresenterOptions {
    * The CURRENT verification method id to present with, if the caller
    * already knows it (e.g. via currentVerificationMethod() on this
    * agent's own DIDDocument, resolved separately — this function
-   * never touches DIDDocumentStoreBase itself). Defaults to
-   * "{holderDid}#key-1", correct for an agent that has never rotated
-   * its key (issue #42) but STALE — the wrong id — the moment it has.
+   * never touches DIDDocumentStoreBase itself). Omitted (the common
+   * case): resolved automatically and lazily instead, the first time
+   * the returned presenter's onChallenge() actually runs (see
+   * IdentityPresenter's own comment and
+   * resolveCurrentVerificationMethodId()) — correct even right after
+   * this agent's key has been rotated, as long as IDENTITY_PG_DSN is
+   * configured; degrades gracefully to the "{holderDid}#key-1"
+   * default otherwise, identical to this option's old behavior.
    */
   verificationMethodId?: string;
 }
@@ -227,12 +258,15 @@ export async function loadIdentityPresenter(
       const current = await IdentityCredentialCacheFactory.build().get(agentId);
       return current !== null ? [current] : null;
     },
+    options.verificationMethodId === undefined
+      ? () => resolveCurrentVerificationMethodId(agentId)
+      : undefined,
   );
 }
 
 export interface LoadDelegationPresenterOptions {
   governingAuthorityHost: string;
-  /** Same meaning and same STALE-after-rotation caveat as LoadIdentityPresenterOptions's own field (issue #42). */
+  /** Same meaning as LoadIdentityPresenterOptions's own field — omitted (the common case), resolved automatically and lazily on first use instead of defaulting to the stale "{holderDid}#key-1" (issue #42). */
   verificationMethodId?: string;
 }
 
@@ -289,7 +323,62 @@ export async function loadDelegationPresenter(
       const current = await OperationalCredentialCacheFactory.build().get(agentId, operationalCredentialId);
       return current !== null ? [current, grantorIdentityCredential] : null;
     },
+    options.verificationMethodId === undefined
+      ? () => resolveCurrentVerificationMethodId(agentId)
+      : undefined,
   );
+}
+
+/**
+ * Resolves `agentId`'s CURRENT verification_method_id from its own DID
+ * Document (Postgres) — issue #42. 1:1 port of Python's
+ * `resolve_current_verification_method_id()` — see that function's own
+ * docstring for the full rationale (generalizes the pattern first
+ * written ad hoc for
+ * samples/server/sofia-admin/server/grantor_agent/tools_delegation.py's
+ * `_get_delegation_manager()`).
+ *
+ * Returns undefined — never a fallback string — if `pgDsnEnvVar`
+ * (default: `IDENTITY_PG_DSN`) is unset, or if `agentId` has no DID
+ * Document on record yet; a warning is logged in both cases, and the
+ * caller falls back to the `${holderDid}#key-1` default.
+ *
+ * Must be awaited from inside a real, already-running event loop —
+ * never at plain module-import time, which has none. In practice this
+ * is called automatically, exactly once per presenter and lazily (on
+ * the first real `onChallenge()`, which always has a loop), by
+ * `loadIdentityPresenter()`/`loadDelegationPresenter()` via
+ * `IdentityPresenter`'s own `verificationMethodIdResolver` — most
+ * callers never need to call this function directly at all.
+ */
+export async function resolveCurrentVerificationMethodId(
+  agentId: string,
+  options: { pgDsnEnvVar?: string } = {},
+): Promise<string | undefined> {
+  const pgDsnEnvVar = options.pgDsnEnvVar ?? "IDENTITY_PG_DSN";
+  const dsn = (process.env[pgDsnEnvVar] ?? "").trim();
+  if (!dsn) {
+    console.warn(
+      `${JSON.stringify(agentId)}: ${pgDsnEnvVar} is not set — cannot resolve this agent's ` +
+        "CURRENT verification_method_id from its DID Document. Falling back to the " +
+        "'${holderDid}#key-1' default, which is WRONG if this agent's key has ever been " +
+        "rotated (issue #42).",
+    );
+    return undefined;
+  }
+
+  const didStore = new PostgresDIDDocumentStore({ dsn });
+  const document = await didStore.get(agentId);
+  if (document === null) {
+    console.warn(
+      `${JSON.stringify(agentId)} has no DID Document on record (${pgDsnEnvVar}=${JSON.stringify(dsn)}) — ` +
+        "falling back to the '${holderDid}#key-1' default verification_method_id, which is " +
+        "WRONG if this agent's key has ever been rotated (issue #42).",
+    );
+    return undefined;
+  }
+
+  return currentVerificationMethod(document).id;
 }
 
 export interface IdentityChallengeHandlerFromEnvOptions {
@@ -314,6 +403,19 @@ export interface IdentityChallengeHandlerFromEnvOptions {
  * Throws if `agentIdEnvVar` is set but `hostEnvVar` isn't — a
  * half-configured identity is worse than none, fail loudly rather
  * than silently presenting nothing.
+ *
+ * KEY ROTATION (issue #42): called once, at whatever time the caller
+ * awaits it (typically module-load time) — there is no event loop
+ * available yet to resolve this agent's CURRENT verificationMethodId
+ * from its DID Document right away. That resolution instead happens
+ * automatically and lazily, INSIDE the returned presenter, the first
+ * time its onChallenge() actually runs (always from inside a real
+ * async call) — see loadIdentityPresenter()'s and IdentityPresenter's
+ * own comments. Nothing else needs to resolve or wire anything: this
+ * function, and every caller of it, stays exactly as simple as
+ * before this fix. Signing-KEY rotation itself (as opposed to the
+ * verificationMethodId label) still requires a process restart, by
+ * design — see issue #42's own comment thread for why.
  */
 export async function identityChallengeHandlerFromEnv(
   options: IdentityChallengeHandlerFromEnvOptions = {},

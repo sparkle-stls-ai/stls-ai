@@ -72,6 +72,7 @@ from .stls_id_presentation import (
     identity_challenge_handler_from_env,
     load_delegation_presenter,
     load_identity_presenter,
+    resolve_current_verification_method_id,
 )
 from .stls_id_verifier import CredentialVerificationError, Sentinel
 from .stls_id_request_verifier import (
@@ -165,6 +166,7 @@ __all__ = [
     "identity_challenge_handler_from_env",
     "load_delegation_presenter",
     "load_identity_presenter",
+    "resolve_current_verification_method_id",
     # verifier
     "CredentialVerificationError",
     "Sentinel",

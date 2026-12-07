@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import logging
 import os
 from typing import Awaitable, Callable, Union
 
@@ -26,7 +27,7 @@ import rfc8785
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .stls_id_credential_cache import IdentityCredentialCacheFactory, OperationalCredentialCacheFactory
-from .stls_id_did import domain_and_path_to_did
+from .stls_id_did import current_verification_method, domain_and_path_to_did
 from .stls_id_keystore import IdentityKeystoreFactory
 from .stls_id_models import (
     NetworkAuthorityCredential,
@@ -35,6 +36,9 @@ from .stls_id_models import (
     PresentationProof,
     VerifiablePresentation,
 )
+from .stls_id_postgres_store import PostgresDIDDocumentStore
+
+logger = logging.getLogger(__name__)
 
 
 def build_verifiable_presentation(
@@ -135,10 +139,34 @@ class IdentityPresenter:
     both wire `credential_refresh` by default, mirroring the pattern
     already proven in production by the Grantor agent's
     `delegate_to_agent()` (tools_delegation.py): the signing key/DID
-    stay cached for the process lifetime (key ROTATION is the
-    separate, already-deferred issue #42, not fixed here), but the
-    credential content itself is re-read from the credential cache on
-    every single call.
+    stay cached for the process lifetime, but the credential content
+    itself is re-read from the credential cache on every single call.
+
+    VERIFICATION METHOD ID AFTER A KEY ROTATION (issue #42): pass
+    `holder_verification_method_id` as a fixed string if the caller
+    has already resolved it (e.g. tools_delegation.py's
+    `_get_delegation_manager()`, which has its own reasons to do that
+    synchronously before this class ever gets involved), OR pass
+    `verification_method_id_resolver` (a zero-arg async callable) to
+    have it resolved HERE instead, LAZILY, the first time
+    `on_challenge()` actually runs — this is deliberately NOT
+    attempted at construction time, since that's typically plain
+    module-import time with no event loop available (see
+    `load_identity_presenter()`'s own docstring). The resolved value is
+    then cached for this presenter's whole lifetime: re-resolving on
+    every single challenge would mean an extra Postgres round trip per
+    outbound A2A call for no benefit, since `holder_signing_key` itself
+    stays fixed for the process lifetime too (rotating the actual
+    signing key material still needs a restart, by design — see issue
+    #42's own comment thread for why). Resolving once, lazily, on
+    first use is what makes a RESTART actually pick up a rotation
+    correctly — without this, even a fresh process keeps presenting
+    whatever `holder_verification_method_id` default it was
+    constructed with, which is wrong the moment a rotation has
+    happened. If the resolver returns None (unconfigured, or no DID
+    Document on record — see `resolve_current_verification_method_id()`'s
+    own docstring), falls back to the `holder_verification_method_id`
+    passed at construction, unchanged.
     """
 
     def __init__(
@@ -149,6 +177,7 @@ class IdentityPresenter:
         holder_verification_method_id: str,
         credentials: list[NetworkAuthorityCredential | OperationalCredential] | None = None,
         credential_refresh: Callable[[], list[NetworkAuthorityCredential | OperationalCredential] | None] | None = None,
+        verification_method_id_resolver: Callable[[], Awaitable[str | None]] | None = None,
     ):
         if credentials is None and credential_refresh is None:
             raise ValueError("IdentityPresenter requires either credentials or credential_refresh")
@@ -157,13 +186,21 @@ class IdentityPresenter:
         self._holder_verification_method_id = holder_verification_method_id
         self._credentials = credentials
         self._credential_refresh = credential_refresh
+        self._verification_method_id_resolver = verification_method_id_resolver
+        self._verification_method_id_resolved = False
 
-    def on_challenge(self, challenge: str) -> dict[str, str]:
+    async def on_challenge(self, challenge: str) -> dict[str, str]:
         """
         Builds a fresh VerifiablePresentation signed over `challenge`
         (a new one every call — build_verifiable_presentation() never
         reuses a signature across challenges, see its own docstring)
         and returns the header dict ready to merge into a request.
+
+        `async` (issue #42) to allow `verification_method_id_resolver`
+        (see class docstring) to run on the first call — stls-a2a's
+        STLSHttpxTransport already tolerates either a sync dict return
+        or an Awaitable[dict] from this exact hook (`_maybe_await()`),
+        so this is not a breaking change for any real caller.
 
         When built with `credential_refresh` (issue #90), re-resolves
         the credential(s) to present FROM SCRATCH on every call —
@@ -178,6 +215,11 @@ class IdentityPresenter:
                 "present right now (revoked and not yet reissued?) — cannot "
                 "answer this challenge."
             )
+        if self._verification_method_id_resolver is not None and not self._verification_method_id_resolved:
+            resolved = await self._verification_method_id_resolver()
+            if resolved is not None:
+                self._holder_verification_method_id = resolved
+            self._verification_method_id_resolved = True
         vp = build_verifiable_presentation(
             holder_did=self._holder_did,
             holder_signing_key=self._holder_signing_key,
@@ -221,12 +263,16 @@ def load_identity_presenter(
             present with, if the caller already knows it (e.g. via
             current_verification_method() on this agent's own
             DIDDocument, resolved separately — this function stays sync
-            and never touches DIDDocumentStoreBase itself). Defaults to
-            "{holder_did}#key-1", correct for an agent that has never
-            rotated its key (issue #42) but STALE — the wrong id — the
-            moment it has: pass the resolved id explicitly whenever the
-            caller can, especially in a long-running process that might
-            outlive a rotation of this agent's own key.
+            and never touches DIDDocumentStoreBase itself). Omitted
+            (the common case — every real caller today): resolved
+            automatically and lazily instead, the first time the
+            returned presenter's on_challenge() actually runs (see
+            IdentityPresenter's own docstring and
+            resolve_current_verification_method_id()) — correct even
+            right after this agent's key has been rotated, as long as
+            IDENTITY_PG_DSN is configured; degrades gracefully (with a
+            logged warning) to the "{holder_did}#key-1" default
+            otherwise, identical to this function's old behavior.
 
     Returns:
         None if the agent has no signing key yet, or no cached
@@ -257,12 +303,19 @@ def load_identity_presenter(
         current = IdentityCredentialCacheFactory.build().get(agent_id)
         return [current] if current is not None else None
 
+    verification_method_id_resolver = None
+    if verification_method_id is None:
+        async def _resolve_verification_method_id() -> str | None:
+            return await resolve_current_verification_method_id(agent_id)
+        verification_method_id_resolver = _resolve_verification_method_id
+
     holder_did = domain_and_path_to_did(governing_authority_host, "agents", agent_id)
     return IdentityPresenter(
         holder_did=holder_did,
         holder_signing_key=holder_key,
         holder_verification_method_id=verification_method_id or f"{holder_did}#key-1",
         credential_refresh=_refresh_credentials,
+        verification_method_id_resolver=verification_method_id_resolver,
     )
 
 
@@ -280,9 +333,11 @@ def load_delegation_presenter(
     load_identity_presenter() above, for a Requestor presenting a
     delegated permission instead of its own plain identity.
 
-    verification_method_id: same meaning and same STALE-after-rotation
-    caveat as load_identity_presenter()'s own parameter (issue #42) —
-    defaults to "{holder_did}#key-1" when omitted.
+    verification_method_id: same meaning as load_identity_presenter()'s
+    own parameter — omitted (the common case), resolved automatically
+    and lazily on first use instead of defaulting to the stale
+    "{holder_did}#key-1" (issue #42); see that function's own
+    docstring.
 
     Deliberately does NOT resolve grantor_identity_credential itself —
     the Requestor must already have it (e.g. via
@@ -338,13 +393,79 @@ def load_delegation_presenter(
         current = OperationalCredentialCacheFactory.build().get(agent_id, operational_credential_id)
         return [current, grantor_identity_credential] if current is not None else None
 
+    verification_method_id_resolver = None
+    if verification_method_id is None:
+        async def _resolve_verification_method_id() -> str | None:
+            return await resolve_current_verification_method_id(agent_id)
+        verification_method_id_resolver = _resolve_verification_method_id
+
     holder_did = domain_and_path_to_did(governing_authority_host, "agents", agent_id)
     return IdentityPresenter(
         holder_did=holder_did,
         holder_signing_key=holder_key,
         holder_verification_method_id=verification_method_id or f"{holder_did}#key-1",
         credential_refresh=_refresh_credentials,
+        verification_method_id_resolver=verification_method_id_resolver,
     )
+
+
+async def resolve_current_verification_method_id(
+    agent_id: str,
+    *,
+    pg_dsn_env_var: str = "IDENTITY_PG_DSN",
+) -> str | None:
+    """
+    Resolves `agent_id`'s CURRENT verification_method_id from its own
+    DID Document (Postgres) — issue #42. Generalizes the pattern first
+    written ad hoc for
+    samples/server/sofia-admin/server/grantor_agent/tools_delegation.py's
+    `_get_delegation_manager()` into a reusable primitive, so every
+    other Requestor doesn't have to re-derive it.
+
+    Returns None — never a fallback string — if `pg_dsn_env_var`
+    (default "IDENTITY_PG_DSN") is unset, or if `agent_id` has no DID
+    Document on record yet; a WARNING is logged in both cases, and the
+    caller falls back to the "{holder_did}#key-1" default — correct
+    for an agent that has never rotated its key, WRONG (and rejected
+    by any verifier using request_presentation_verifier_from_env(),
+    which resolves holder keys live, never cached) the moment it has.
+
+    Must be awaited from inside a real, already-running event loop —
+    never at plain module-import time, which has none. In practice
+    this is called automatically, exactly once per presenter and
+    lazily (on the first real `on_challenge()`, which always has a
+    loop), by `load_identity_presenter()`/`load_delegation_presenter()`
+    via `IdentityPresenter`'s own `verification_method_id_resolver` —
+    most callers never need to call this function directly at all. A
+    separate top-level function (rather than inlined) only so
+    `tools_delegation.py`'s `_get_delegation_manager()` — which has its
+    own reasons to resolve this eagerly, before an `IdentityPresenter`
+    is even involved — can keep reusing it directly too.
+    """
+    dsn = os.environ.get(pg_dsn_env_var, "").strip()
+    if not dsn:
+        logger.warning(
+            "%r: %s is not set — cannot resolve this agent's CURRENT "
+            "verification_method_id from its DID Document. Falling "
+            "back to the '{holder_did}#key-1' default, which is WRONG "
+            "if this agent's key has ever been rotated (issue #42).",
+            agent_id, pg_dsn_env_var,
+        )
+        return None
+
+    did_store = PostgresDIDDocumentStore(dsn=dsn)
+    document = await did_store.get(agent_id)
+    if document is None:
+        logger.warning(
+            "%r has no DID Document on record (%s=%r) — falling back "
+            "to the '{holder_did}#key-1' default verification_method_id, "
+            "which is WRONG if this agent's key has ever been rotated "
+            "(issue #42).",
+            agent_id, pg_dsn_env_var, dsn,
+        )
+        return None
+
+    return current_verification_method(document).id
 
 
 def identity_challenge_handler_from_env(
@@ -378,28 +499,24 @@ def identity_challenge_handler_from_env(
             a half-configured identity is worse than none, fail loudly
             rather than silently presenting nothing.
 
-    LIMITATION (issue #42): called once, synchronously, typically at
-    module import time (see the docstring example above) — there is no
-    event loop available here to resolve this agent's CURRENT
-    verification_method_id from its DID Document, so the presenter
-    built here always falls back to load_identity_presenter()'s
-    "{holder_did}#key-1" default. Correct for an agent that never
-    rotates its key after this process starts; STALE the moment it
-    does, until the process restarts and re-imports. A caller that
-    needs correctness across a live rotation must resolve
-    verification_method_id itself (e.g. inside an async lifespan hook,
-    once a DIDDocumentStoreBase is available — see
-    samples/server/sofia-admin/server/identity_manager/server.py's
-    `_populate_coordinator_key()` for the same event-loop-timing
-    constraint solved the same way) and call load_identity_presenter()
-    directly instead of this convenience wrapper.
+    KEY ROTATION (issue #42): called once, synchronously, typically at
+    module import time — there is no event loop available here, so
+    this cannot resolve this agent's CURRENT verification_method_id
+    from its DID Document right away. That resolution instead happens
+    automatically and lazily, INSIDE the returned presenter, the first
+    time its on_challenge() actually runs (always from inside a real
+    async call) — see load_identity_presenter()'s and
+    IdentityPresenter's own docstrings. Nothing else needs to resolve
+    or wire anything: this function, and every caller of it, stays
+    exactly as simple as before this fix. Signing-KEY rotation itself
+    (as opposed to the verification_method_id label) still requires a
+    process restart, by design — see issue #42's own comment thread
+    for why.
 
-    NOTE (issue #90): this remaining limitation is about
-    verification_method_id only (key ROTATION). The credential CONTENT
-    presented on each challenge is NOT subject to this limitation — it
-    is re-read live from the credential cache on every call, same as
-    load_identity_presenter()'s own returned presenter (see its
-    docstring) — a credential reissue is picked up with no restart.
+    CREDENTIAL FRESHNESS (issue #90): re-read live from the credential
+    cache on every single call, same as load_identity_presenter()'s
+    own returned presenter (see its docstring) — a credential reissue
+    is picked up with no restart either.
     """
     agent_id = os.environ.get(agent_id_env_var, "").strip()
     if not agent_id:

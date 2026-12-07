@@ -164,7 +164,7 @@ async def test_load_identity_presenter_full_roundtrip(monkeypatch):
     assert presenter is not None
 
     challenge = "chal-123"
-    headers = presenter.on_challenge(challenge)
+    headers = await presenter.on_challenge(challenge)
     assert list(headers.keys()) == ["X-STLS-Identity-Presentation"]
 
     import base64
@@ -212,7 +212,7 @@ async def test_load_identity_presenter_picks_up_a_reissued_credential_live(monke
     from stls_identity import VerifiablePresentation
 
     challenge_1 = "chal-90-a"
-    headers_1 = presenter.on_challenge(challenge_1)
+    headers_1 = await presenter.on_challenge(challenge_1)
     vp1 = VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_1["X-STLS-Identity-Presentation"])))
     await sentinel.verify_presentation_proof(vp1, expected_challenge=challenge_1)
     (original,) = Sentinel.unpack_presentation(vp1)
@@ -225,13 +225,104 @@ async def test_load_identity_presenter_picks_up_a_reissued_credential_live(monke
     IdentityCredentialCacheFactory.build().set("agent-90", reissued)
 
     challenge_2 = "chal-90-b"
-    headers_2 = presenter.on_challenge(challenge_2)
+    headers_2 = await presenter.on_challenge(challenge_2)
     vp2 = VerifiablePresentation.model_validate(json.loads(base64.b64decode(headers_2["X-STLS-Identity-Presentation"])))
     await sentinel.verify_presentation_proof(vp2, expected_challenge=challenge_2)  # holder binding unaffected
     (refreshed,) = Sentinel.unpack_presentation(vp2)
 
     assert original.id != reissued.id
     assert refreshed.id == "urn:uuid:reissued-90"
+
+
+# ---------------------------------------------------------------------------
+# load_identity_presenter() verification_method_id resolution (issue #42)
+# ---------------------------------------------------------------------------
+
+async def test_load_identity_presenter_resolves_verification_method_id_when_omitted(monkeypatch):
+    """verification_method_id omitted (the common case, e.g. from
+    identity_challenge_handler_from_env()) — load_identity_presenter()
+    must wire a verification_method_id_resolver automatically, instead
+    of just defaulting to the stale "{holder_did}#key-1" the way it
+    did before this fix."""
+    import base64
+    import json
+    from stls_identity import VerifiablePresentation
+
+    keystore = InMemoryIdentityKeystore()
+    cache = InMemoryIdentityCredentialCache()
+    monkeypatch.setattr(
+        "stls_identity.stls_id_presentation.IdentityKeystoreFactory.build",
+        staticmethod(lambda: keystore),
+    )
+    monkeypatch.setattr(
+        "stls_identity.stls_id_presentation.IdentityCredentialCacheFactory.build",
+        staticmethod(lambda: cache),
+    )
+
+    async def _fake_resolver(agent_id):
+        assert agent_id == "agent-42-rotated"
+        return "did:web:requestor.example.com:agents:agent-42-rotated#key-2"
+
+    monkeypatch.setattr(
+        "stls_identity.stls_id_presentation.resolve_current_verification_method_id",
+        _fake_resolver,
+    )
+
+    host = "requestor.example.com"
+    await _bootstrap_and_issue(keystore, cache, agent_id="agent-42-rotated", host=host)
+
+    presenter = load_identity_presenter("agent-42-rotated", governing_authority_host=host)
+    assert presenter is not None
+
+    headers = await presenter.on_challenge("chal-42-rotated")
+    vp = VerifiablePresentation.model_validate(
+        json.loads(base64.b64decode(headers["X-STLS-Identity-Presentation"]))
+    )
+    assert vp.proof.verification_method == "did:web:requestor.example.com:agents:agent-42-rotated#key-2"
+
+
+async def test_load_identity_presenter_explicit_verification_method_id_skips_resolver(monkeypatch):
+    """An explicit verification_method_id (e.g. already resolved by the
+    caller, like tools_delegation.py's _get_delegation_manager() does)
+    must be used as-is — no resolver ever wired, no resolve call."""
+    import base64
+    import json
+    from stls_identity import VerifiablePresentation
+
+    keystore = InMemoryIdentityKeystore()
+    cache = InMemoryIdentityCredentialCache()
+    monkeypatch.setattr(
+        "stls_identity.stls_id_presentation.IdentityKeystoreFactory.build",
+        staticmethod(lambda: keystore),
+    )
+    monkeypatch.setattr(
+        "stls_identity.stls_id_presentation.IdentityCredentialCacheFactory.build",
+        staticmethod(lambda: cache),
+    )
+
+    def _must_not_be_called(*args, **kwargs):
+        raise AssertionError("resolve_current_verification_method_id must not be called "
+                              "when verification_method_id is passed explicitly")
+
+    monkeypatch.setattr(
+        "stls_identity.stls_id_presentation.resolve_current_verification_method_id",
+        _must_not_be_called,
+    )
+
+    host = "requestor.example.com"
+    await _bootstrap_and_issue(keystore, cache, agent_id="agent-42-explicit", host=host)
+
+    presenter = load_identity_presenter(
+        "agent-42-explicit", governing_authority_host=host,
+        verification_method_id="did:web:requestor.example.com:agents:agent-42-explicit#key-9",
+    )
+    assert presenter is not None
+
+    headers = await presenter.on_challenge("chal-42-explicit")
+    vp = VerifiablePresentation.model_validate(
+        json.loads(base64.b64decode(headers["X-STLS-Identity-Presentation"]))
+    )
+    assert vp.proof.verification_method == "did:web:requestor.example.com:agents:agent-42-explicit#key-9"
 
 
 # ---------------------------------------------------------------------------
