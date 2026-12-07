@@ -9,6 +9,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [1.0.6] — 2026-12-07
 
+### Changed
+
+- `python/requirements.txt`: `stls_identity` floor raised to `>=0.1.10`.
+  `identity_challenge_handler_from_env()` (used by `secure_transport.py`
+  to present this service's own identity to agents that require it, e.g.
+  the coordinator) now resolves this service's CURRENT
+  `verification_method_id` automatically after a key rotation instead of
+  defaulting to the stale `"{holder_did}#key-1"` — see stls-identity's
+  CHANGELOG, 0.1.10. This service's own `IDENTITY_PG_DSN`/
+  `IDENTITY_PG_DID_TABLE` (`.env.example`) exist specifically to make
+  that resolution possible; no code change needed here, only the floor.
+
 ### Fixed
 - `python/secure_transport.py` (the sidecar every secure call to an agent,
   e.g. `samples/server/sofia-admin`'s coordinator, goes through) had no
