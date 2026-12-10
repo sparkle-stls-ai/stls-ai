@@ -1,14 +1,13 @@
 /**
- * Not yet ported. Target: the PQC key provider — hybrid X25519 +
- * ML-KEM-768 (NIST FIPS 203), no external service.
+ * Hybrid X25519 + ML-KEM-768 (NIST FIPS 203) key provider — no external
+ * service, derived locally on every handshake.
  *
- * Port from:
- * - python/stls-core/src/stls_core/stls_core_handshake_pqc.py +
- *   providers/stls_core_providers_pqc.py (liboqs-python + pyca/cryptography)
- * - node/stls-core/src/providers/pqc.ts (@noble/post-quantum + @noble/curves)
- *
- * Planned Java implementation: BouncyCastle (bcprov-jdk18on, already
- * declared in build.gradle.kts) for both X25519 and ML-KEM-768 — no
- * native library to build/ship, unlike Python's liboqs-python.
+ * Port of python/stls-core's providers/stls_core_providers_pqc.py and
+ * node/stls-core's providers/pqc.ts, backed by BouncyCastle
+ * ({@code org.bouncycastle.crypto.params.MLKEM*}) in place of
+ * liboqs-python / @noble/post-quantum. See
+ * {@link ai.stls.core.providers.pqc.PqcCrypto}'s class Javadoc for the
+ * one deliberate API difference (the ML-KEM private key is kept as a
+ * live BouncyCastle object here, not raw bytes).
  */
 package ai.stls.core.providers.pqc;

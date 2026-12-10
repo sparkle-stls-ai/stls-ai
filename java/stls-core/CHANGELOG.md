@@ -45,6 +45,44 @@ no new release cut, same package, more of it ported.
 - No PQC handshake variant, no client-side HTTP handshake driver, no
   Redis-backed session cache, no auth, no encryption-at-rest.
 
+### Added (later the same day)
+- `ai.stls.core.providers.pqc` — `PqcCrypto` (ML-KEM-768 keygen/
+  encap/decap, X25519 keygen/exchange, `deriveHybridKey` — full
+  HKDF-SHA256 extract+expand, see `Hkdf.extract()` below), `PqcKeyStore`,
+  `KeySessionProviderPqc`, `KeyProviderClientPqc`, `KeyProviderServerPqc`,
+  `KeyProviderPqc`. Full port of `providers/stls_core_providers_pqc.py`/
+  `providers/pqc.ts`, backed by BouncyCastle
+  (`bcprov-jdk18on` bumped **1.78.1 → 1.87**: 1.78.1 only ships the
+  pre-final draft "Kyber", not the standardized ML-KEM — confirmed by
+  inspecting both jars' class lists before picking 1.87). The ML-KEM
+  private key is kept as a live BC object, not raw bytes, unlike
+  Python's/Node's plain `bytes`/`Buffer` — see `PqcCrypto`'s Javadoc for
+  why. Not cross-language verified (no real liboqs-python/@noble vectors
+  exercised) — own JUnit coverage only, including a full hybrid-KEM
+  round trip between two independently-generated keypairs.
+- `ai.stls.core.crypto.Hkdf.extract()` — HKDF-Extract (RFC 5869 §2.2),
+  added alongside the existing `expand()` specifically so
+  `providers.pqc`'s `deriveHybridKey` can do full HKDF (its two KEM
+  shared secrets aren't already uniformly random, unlike the session
+  keys `StlsTransport`/`HandshakeProof` expand).
+- `ai.stls.core.handshake.HandshakePqc` (`performPqcHandshake`,
+  `deriveSessionKeyClient`, `verifyPqcHandshakeProof`) plus
+  `PqcHandshakeRequest`/`PqcHandshakeResponse`/`PqcHandshakeError`. Full
+  port of `stls_core_handshake_pqc.py`/`handshake-pqc.ts`. Verified
+  against the P01-P04 proof-tampering cases in `handshake.smoke.ts`,
+  plus two full local round trips this iteration adds that neither
+  Python nor Node has as a same-process unit test (both only exercise
+  the real KEM via cross-language interop scripts): one through the
+  `KeyProviderClientPqc` abstraction, one through the free-standing
+  `deriveSessionKeyClient()` for a caller holding its own KEM keys.
+
+### Not included (by design, still)
+- No Arqit provider, no PQC key-provider factory dispatch (the plain
+  `providers/..._factory.py`/`factory.ts` port — meaningful now that
+  `base` and `pqc` both exist, just not done yet), no client-side HTTP
+  handshake driver, no Redis-backed session cache, no auth, no
+  encryption-at-rest.
+
 ---
 
 ## [0.1.12] — 2026-12-10

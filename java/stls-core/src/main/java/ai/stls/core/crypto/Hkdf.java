@@ -6,18 +6,39 @@ import java.security.GeneralSecurityException;
 import java.util.Arrays;
 
 /**
- * HKDF-Expand (RFC 5869 §2.3) — PRK passed in directly, no extract step.
+ * HKDF (RFC 5869), SHA-256 throughout.
  *
- * Hand-rolled rather than any general-purpose HKDF (which typically
- * bundles an extract step): must stay byte-compatible with
- * python/stls-core's HKDFExpand (pyca/cryptography) and node/stls-core's
- * hkdfExpand (crypto.ts), neither of which extracts either.
+ * {@link #expand} (§2.3, PRK passed in directly, no extract step) is
+ * hand-rolled rather than using any general-purpose HKDF: it must stay
+ * byte-compatible with python/stls-core's HKDFExpand (pyca/cryptography)
+ * and node/stls-core's hkdfExpand (crypto.ts), neither of which extracts
+ * either — this is what {@link StlsTransport} and {@link HandshakeProof}
+ * use, since their input is already a uniformly-random session key, not
+ * raw keying material that needs the extract step first.
+ *
+ * {@link #extract} (§2.2) is the other half, added for
+ * ai.stls.core.providers.pqc's {@code deriveHybridKey} — full HKDF
+ * (extract+expand) over the hybrid KEM's two raw shared secrets, which
+ * are NOT uniformly random on their own and do need it. Must stay
+ * byte-compatible with Python's {@code cryptography.hazmat...HKDF}
+ * (full HKDF, not {@code HKDFExpand}) and Node's {@code hkdfSync}.
  */
 public final class Hkdf {
 
     private static final int HASH_LEN = 32; // SHA-256
 
     private Hkdf() {
+    }
+
+    /** HKDF-Extract (RFC 5869 §2.2): PRK = HMAC-Hash(salt, IKM). */
+    public static byte[] extract(byte[] salt, byte[] ikm) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(salt, "HmacSHA256"));
+            return mac.doFinal(ikm);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256 not available", e);
+        }
     }
 
     public static byte[] expand(byte[] prk, byte[] info, int length) {
