@@ -47,6 +47,12 @@ dependencies {
     implementation(platform("com.fasterxml.jackson:jackson-bom:2.17.2"))
     implementation("com.fasterxml.jackson.core:jackson-databind")
 
+    // Redis-backed session cache (ai.stls.core.session.RedisSessionCache) —
+    // async, CompletableFuture-friendly client; same role as Node's
+    // "redis" npm package (a hard dependency there too, not an optional
+    // extra like Python's `[redis]`).
+    implementation("io.lettuce:lettuce-core:7.9.0.RELEASE")
+
     compileOnly(arqitSdkJars)
     testCompileOnly(arqitSdkJars)
     testRuntimeOnly(arqitSdkJars)

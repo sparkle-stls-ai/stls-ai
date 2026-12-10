@@ -132,6 +132,46 @@ no new release cut, same package, more of it ported.
   and fails clearly, but doesn't implement it), no Redis-backed session
   cache, no auth, no encryption-at-rest.
 
+### Added (later the same day, fourth increment)
+- `ai.stls.core.atrest.AtRestCipher` — full port of
+  `stls_core_atrest.py`/`atrest.ts`: AES-256-GCM under a key derived
+  from a locally-held wrapping key (KEK) plus a domain-separation
+  label, via the same expand-only `Hkdf.expand` used elsewhere for
+  byte-compatibility with Python/Node. Opt-in via
+  `STLS_CORE_ATREST_KEY` (base64, 32 bytes); `fromEnv()` returns `null`
+  when unset (caller falls back to plaintext with a warning) and
+  throws if set but malformed. JDK-native (`javax.crypto`), no new
+  dependency.
+- `ai.stls.core.session.RedisSessionCache` — full port of
+  `stls_core_session.py`'s Redis backend / `session-redis.ts`. Same
+  Redis layout as Python/Node (interoperable on a shared instance): only
+  the HKDF-derived AES/HMAC keys are persisted, never the raw session
+  key (issue #20); optional whole-payload sealing via `AtRestCipher`
+  when `STLS_CORE_ATREST_KEY` is set; sliding idle TTL via GETEX;
+  absolute key-rotation max-age (issue #6), same as `InMemorySessionCache`.
+  `StlsDirection` itself has no Jackson dependency — the `"c2s"`/`"s2c"`
+  wire strings are converted to/from the enum locally in this class.
+  Built on [Lettuce](https://lettuce.io/) 7.9.0 (async,
+  `CompletableFuture`-friendly) — new dependency, same role as Node's
+  `redis` npm package (a hard dependency there too, unlike Python's
+  optional `[redis]` extra). `RedisSessionCacheOptions` (immutable,
+  `with*` copies), same pattern as the other options records this port
+  already has. `SessionCacheFactory.build()` now actually builds it for
+  `SESSION_CACHE_BACKEND=redis` instead of throwing.
+- `RedisSessionCacheTest` — verified against a real, disposable
+  `redis-server` process the test spawns and tears down itself on an
+  ephemeral port (self-contained, no external Redis needed to run
+  `./gradlew test` — same philosophy as `ClientHandshakeTest`'s embedded
+  `HttpServer`); skips gracefully if `redis-server` isn't on `PATH`.
+  Covers put/get/remove/size/has, the R15-R18 max-age cases mirrored
+  from node's `session.smoke.ts`, and direction (`c2s`/`s2c`)
+  round-tripping. Does not exercise the `STLS_CORE_ATREST_KEY`
+  integration itself (no env-var mutation anywhere in this test suite);
+  `AtRestCipherTest` covers the cipher directly instead.
+
+### Not included (by design, still, fourth increment)
+- No Arqit provider, no auth.
+
 ---
 
 ## [0.1.12] — 2026-12-10
