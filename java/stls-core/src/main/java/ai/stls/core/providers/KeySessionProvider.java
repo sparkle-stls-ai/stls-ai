@@ -38,4 +38,15 @@ public interface KeySessionProvider {
 
     /** Peer identity (IP, device id, etc.), or null. */
     String getPeerIdentity();
+
+    /**
+     * Evicts {@code sessionKeyIdentifier} from the provider once the
+     * session using it ends. No-op by default (the Base and PQC
+     * providers hold no such evictable state); the Arqit provider's
+     * {@code KeySessionProviderArqit} overrides this to evict the kid
+     * from its underlying key store — see its Javadoc for when that's
+     * actually safe to do.
+     */
+    default void releaseSessionKeyData(String sessionKeyIdentifier) {
+    }
 }

@@ -232,6 +232,67 @@ no new release cut, same package, more of it ported.
 ### Not included (by design, still, fifth increment)
 - No Arqit provider — the only piece of `java/stls-core` left to port.
 
+### Added (later the same day, sixth increment)
+- `ai.stls.core.providers.arqit` — the Arqit key-store layer, full port
+  of `stls_core_providers_keystore.py`: `ArqitKeyStore` (the common
+  interface, deliberately plain/blocking rather than
+  `CompletableFuture`-based, same split as the Python original between
+  this layer and its caller), `InMemoryArqitKeyStore` (dev/test,
+  single-process), `RedisArqitKeyStore` (multi-instance — built on
+  Lettuce with its own dedicated `byte[]`-valued connection via
+  `ByteArrayCodec`/`RedisCodec.of`, since key material is raw crypto
+  bytes, not text; same `stls:ks:{ns}:key:{kid}`/`stls:ks:{ns}:pending`
+  wire layout as Python; optional `STLS_CORE_ATREST_KEY` sealing via
+  the existing `AtRestCipher`, label `"stls-core/keystore"`; the
+  device-level owner lock from python/stls-core issue #38 — `SET NX
+  EX` to claim, `SET XX EX` to renew, best-effort GET-then-DEL to
+  release, same non-atomic choice as Python since it's a safety net
+  against an operator mistake, not an adjudicated race), and
+  `ArqitKeyStoreFactory` (`KEY_STORE_BACKEND`-driven selection, plus
+  `buildOwnerLockStore()` for the separate base-namespace lock store).
+  **No MULTI/EXEC** in `RedisArqitKeyStore`, same reasoning as
+  `auth.RedisKeyCache`: Lettuce's MULTI/EXEC is connection-scoped,
+  unlike redis-py's per-call pipeline, so commands are issued
+  sequentially instead.
+- `ai.stls.core.providers.arqit.KeySessionProviderArqit` — the
+  `KeySessionProvider` that waits for a key from Arqit peering and
+  serves it to a handshake, full port of `KeySessionProviderArqitPy`.
+  Bridges this blocking key-store layer to the
+  `CompletableFuture`-based `KeySessionProvider` interface via a
+  dedicated daemon executor (mirrors Python's
+  `loop.run_in_executor()`); serves a fresh, not-yet-delivered key on
+  each call for a long-running SERVER-role instance (FIFO, or an exact
+  kid via the `hintKid` parameter), serializing the whole
+  resolve-then-claim sequence per instance with a `ReentrantLock` so
+  concurrent handshakes on one shared instance can't race on which kid
+  each one claims — same protocol-level guarantee as the Python
+  original's narrower `asyncio.Lock`, just coarser-grained (a superset
+  of its critical section, no behavioral difference since the extra
+  calls it covers are idempotent). Added a `releaseSessionKeyData`
+  default (no-op) method to `KeySessionProvider` itself for this —
+  the Base/PQC providers don't need it, Arqit's does, to evict a kid
+  from its key store once a session ends.
+- Verified with a JUnit mirror of the keystore/session-provider
+  behavior `stls_core_providers_keystore.py`/
+  `stls_core_providers_arqit_py.py` document: add/get/remove/
+  startupSeenKeys/waitForNewKey/markDelivered/owner-lock mutual
+  exclusion for both backends, plus the session provider's
+  pin/auto-resolve/FIFO/hint-kid/fallback-lookup/eviction behavior
+  using `InMemoryArqitKeyStore` (no real Arqit cloud needed for any
+  of this). The Redis-backed suite spawns and tears down its own
+  disposable `redis-server` process, same self-contained pattern as
+  every other Redis-backed test in this port.
+
+### Not included (by design, still, sixth increment)
+- The actual SDK-calling provider (`KeyProviderClientArqit`/
+  `KeyProviderServerArqit`/`KeyProviderArqit`) — needs the real Arqit
+  Java SDK jars, a real device identity config, and a live Arqit cloud
+  session to negotiate keys against; none of that is exercisable by a
+  disposable local JUnit test the way the key-store layer above is.
+  See `ai.stls.core.providers.arqit`'s `package-info.java` for the
+  full scoping note — this is the only thing left to port in
+  `java/stls-core`.
+
 ---
 
 ## [0.1.12] — 2026-12-10
