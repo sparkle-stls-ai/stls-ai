@@ -80,6 +80,20 @@ cross-language tests, not just "should be compatible"
 (`node/stls-core`, `node/stls-identity`, `node/stls-mcp`).
 `stls-a2a` is Python-only today.
 
+A Java/JVM port of `stls-core` (`java/stls-core`) is in progress —
+every package is ported now, including a native Arqit provider (talks
+to the real Arqit Java SDK in-process, no sidecar). That provider has
+since been verified against the real Arqit cloud end-to-end, including
+P2P session-key agreement (a committed, skip-by-default test —
+`ArqitRealCloudEndToEndTest`); the investigation surfaced and fixed a
+real bug shared identically with `arqit_py` (P2P keys were silently
+dropped before reaching the Arqit SDK's own receiver-side key lookup);
+see its own README for porting status. Issue #94's actual motivating
+use case — a real Spring Boot webservice using this transport — now
+has a working sample pair (`samples/server/20_server_springboot` /
+`samples/client/20_client_springboot`), verified PASS end to end
+against all three providers, `arqit` against the real cloud.
+
 ## Repository layout
 
 ```
@@ -93,6 +107,8 @@ stls-ai/
 │   ├── stls-core/         # TypeScript port of python/stls-core
 │   ├── stls-identity/     # TypeScript port of python/stls-identity
 │   └── stls-mcp/          # TypeScript port of python/stls-mcp
+├── java/
+│   └── stls-core/         # Java/JVM port of python/stls-core (in progress — see its README)
 └── samples/
     ├── client/             # example A2A/MCP clients (plain SDK, secure React chat client)
     ├── server/             # example agent servers across frameworks and providers
@@ -112,6 +128,7 @@ stls-ai/
 | [`stls-core`](node/stls-core) | Node.js ≥20 / TS | 0.1.12 | TypeScript port of `python/stls-core` — bit-compatible wire format, cross-language tested. |
 | [`stls-identity`](node/stls-identity) | Node.js ≥20 / TS | 0.1.10 | TypeScript port of `python/stls-identity` — same DID/VC wire format, cross-language tested. |
 | [`stls-mcp`](node/stls-mcp) | Node.js ≥20 / TS | 0.1.12 | TypeScript port of `python/stls-mcp` — same dual-endpoint design, verified against the Python server/client. |
+| [`stls-core`](java/stls-core) | Java ≥17 | 0.1.12 | **In progress** — Java/JVM port of `python/stls-core`. Crypto core, the `base` and `pqc` providers (BouncyCastle, ML-KEM-768 + X25519), in-memory and Redis-backed session caches, both handshake flows, the client-side HTTP handshake driver (`java.net.http.HttpClient`, no new dependency), the provider factories, at-rest encryption, API-key auth (incl. Postgres/Redis loaders and a background refresher), and the full Arqit provider (key-store layer plus a native SDK-calling provider that talks to the real Arqit Java SDK in-process, no sidecar — `KeyProviderFactory` resolves it reflectively so the module still builds without the proprietary jars) are ported and tested (a full client/server handshake + encrypted round trip works end to end over real HTTP, against `base`/`pqc`, with sessions surviving via a real Redis); the Arqit provider has since been verified against the real Arqit cloud too, including P2P session-key agreement, via a committed skip-by-default test (`ArqitRealCloudEndToEndTest`); found and fixed a real bug shared identically with `arqit_py` along the way, see its README for status. Its actual motivating use case, a real Spring Boot webservice, now has a working sample pair (`samples/{server,client}/20_*_springboot`), verified PASS against all three providers. |
 
 Each package README documents its own installation, configuration, and
 internals in depth — this document stays at the level of the whole

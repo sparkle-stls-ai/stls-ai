@@ -121,6 +121,15 @@ coverage/
 # yarn.lock
 # pnpm-lock.yaml
 
+# ---- Java ----
+.gradle/
+java/stls-core/arqit_sdk/
+# The wrapper jar is how ./gradlew bootstraps itself with no local Gradle
+# install — it must stay committed despite the *.jar rule above.
+!java/stls-core/gradle/wrapper/gradle-wrapper.jar
+!samples/server/20_server_springboot/gradle/wrapper/gradle-wrapper.jar
+!samples/client/20_client_springboot/gradle/wrapper/gradle-wrapper.jar
+
 # ---- Editors / OS ----
 .vscode/
 .idea/
