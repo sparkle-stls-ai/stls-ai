@@ -400,21 +400,125 @@ no new release cut, same package, more of it ported.
   server-side via each one's own `KeySessionProvider`). This is the
   first confirmation of this port's real-cloud path, not just its
   unit tests.
-- Found one open item, not yet root-caused: the subsequent P2P
+- Found, root-caused and fixed a real bug: the subsequent P2P
   key-agreement loop (`agreeP2PKeyJavaCompat`, called up to 10x after
-  the bilocation key — a direct line-for-line port of
-  `python/stls-core`'s `arqit_py`) failed on its first call with
+  the bilocation key) initially failed on its first call with
   `PeerFailedToReceiveMessageException: Zero length message received
-  from receiver`. Because the Java code here matches python's own
-  logic exactly, this is not a porting-introduced bug — if it is a
-  real defect, `arqit_py` carries the same exposure. Does not affect
-  bilocation-key delivery, which is the only part the (not yet
-  ported) session/handshake layers actually consume. Left for a
-  future increment once that layer exists and can exercise it.
+  from receiver`. Cause: `ArqitKeyNotifier.notifyKey` only ever
+  forwarded `KeyType.Bilocation` keys to `sdkKeyManager` — P2P keys
+  were silently dropped, so the real SDK's own receiver-side P2P
+  handshake step had nothing to resolve a P2P key's id against via
+  `IKeyManager.getKey`, confirmed by comparing against a separate,
+  previously-verified-working real-cloud Java integration against the
+  same Arqit account, whose equivalent `KeyStore` forwards every key
+  type unconditionally. Fixed by doing the same here. This exact gap
+  exists identically in `python/stls-core`'s `arqit_py` (`notify_key`
+  has the same `if key_type is BILOCATION` guard) — not a
+  porting-introduced bug, but a real, pre-existing one worth flagging
+  there too.
 - Device registration itself stays intentionally out of scope for
   this package (same decision as `arqit_py`) — the two test devices
   were provisioned with a throwaway, not-committed utility script,
   used only for this verification.
+
+### Fixed / Added (same real-cloud investigation, continued)
+- `ArqitKeyNotifier` — besides the `sdkKeyManager` fix above, split
+  where each key type goes: `KeyType.P2P` keys (the actual negotiated
+  session keys) go into `keyStore` (the application-visible session
+  FIFO `KeySessionProviderArqit` reads from); `KeyType.Bilocation`
+  stays purely internal (only used via `getCurrentBilocationKey()` to
+  seed the next `agreeP2PKeyJavaCompat` call), never reaching that
+  FIFO. Mixing both types into one FIFO was tried first and found to
+  make a real cloud session's actual delivery pattern (1 Bilocation +
+  up to 10 P2P keys, all within well under a second) harder to
+  reason about than necessary.
+- Found (not fixed — a pre-existing, shared limitation, not a Java
+  regression) that `InMemoryArqitKeyStore.waitForNewKey` only ever
+  tracks the single most-recently-added key, not a true FIFO —
+  confirmed identical in `python/stls-core`'s own `InMemoryArqitKeyStore`.
+  Harmless for this port's own unit tests (which never deliver more
+  than one key in a burst) and for real usage (one session, one key,
+  resolved once), but means a SECOND blind
+  `getSessionKeyIdentifier(null)` call back-to-back right after the
+  first, from the same side, within the same initial burst, will time
+  out — there is nothing new to find once the single "last key"
+  pointer has already been consumed. Confirmed by direct
+  reproduction against the real cloud. Worth a future increment on
+  its own, in both languages, if the server role's "serve many
+  handshakes over the process lifetime" design ever needs to resolve
+  more than one key per burst without a hint.
+- `ArqitRealCloudEndToEndTest` (new, committed) — a real-cloud
+  end-to-end test, **skipped by default** (via `Assumptions`) unless
+  `ARQIT_CLIENT_CONFIG`/`ARQIT_SERVER_CONFIG` point at real,
+  already-provisioned device config files; never runs in CI or on a
+  machine without real Arqit devices. Confirms the P2P fix above: the
+  client resolves its session key blind, hands the exact kid to the
+  server via `getSessionKeyIdentifier`'s `hintKid` parameter (never
+  blind on the server side — sidesteps the `InMemoryArqitKeyStore`
+  limitation above entirely, and mirrors how the not-yet-ported
+  handshake layer is meant to use this interface), and both sides are
+  asserted to agree on the exact same 32-byte key. `build.gradle.kts`
+  only adds the Arqit SDK jars to `testRuntimeOnly` when those same
+  two env vars are set, so the default `./gradlew test` run is
+  completely unaffected (jars absent, test self-skips, no risk of the
+  BouncyCastle-shadowing regression documented alongside). Verified
+  green, isolated (`./gradlew test --tests ArqitRealCloudEndToEndTest`),
+  against the real cloud: 9.5s, 1 passed, 0 skipped, 0 failed.
+- CI: added `.github/workflows/java-tests.yml`, running this package's
+  own test suite on every push/PR touching `java/stls-core/**` —
+  mirroring `python-tests.yml`/`node-tests.yml`, which this package
+  had no equivalent of before. No service containers: the
+  Redis-backed tests spawn their own disposable `redis-server`
+  process directly (not a TCP connection to a separate service), so
+  the workflow just installs that one binary on the runner for real
+  coverage instead of a silent skip. Confirmed green both with and
+  without the (always-gitignored, CI never has them) Arqit SDK jars
+  present — `ArqitRealCloudEndToEndTest` always skips here by design,
+  same as `KeyProviderFactory`'s reflective-dispatch fallback keeping
+  the rest of the module building without them.
+
+### Added (Spring Boot sample, same day)
+- `samples/server/20_server_springboot` / `samples/client/20_client_springboot`
+  (new, outside this package's own directory) — the first real Spring
+  Boot webservice built on `java/stls-core`: `@RestController`/
+  `@SpringBootApplication`, embedded Tomcat, no sidecar process, no
+  `stls-a2a`/`stls-mcp`. Same route shape and DIDComm-v2-shaped message
+  envelope as `samples/{client,server}/13_*_core`'s Node pair, ported
+  to `java/stls-core`'s own API (`Handshake`/`HandshakePqc`/
+  `ClientHandshake`/`StlsTransport.encryptJson`/`decryptJson`/
+  `KeySessionProviderFactory`). Gradle composite build
+  (`includeBuild("../../../java/stls-core")`, no `publishToMavenLocal`
+  step), own committed Gradle wrapper in each sample (launches
+  standalone, no system-wide Gradle needed).
+- Tested and confirmed PASS end to end against all three providers
+  implemented so far (`base`, `pqc`, `arqit`) -- `arqit` against the
+  real Arqit SKA-Platform cloud, reusing the already-provisioned
+  throwaway device pair under `arqit_sdk/test-devices/`. See the
+  samples' own READMEs for the full validation table and transcripts.
+- Running the real Arqit SDK jars inside an actual Spring Boot process
+  (rather than java/stls-core's own bare JUnit classpath) surfaced two
+  further real conflicts, both fixed in the samples' `build.gradle.kts`/
+  `WebConfig`, neither touching `java/stls-core` itself:
+  1. The "-all.jar"s bundle the full slf4j-api and log4j-core/api
+     libraries (confirmed via `unzip -l`: ~1500 entries each, not just
+     a binder), code-signed -- colliding with Spring Boot's own Logback
+     under the same packages (`SecurityException: signer information
+     does not match`) and, even past that, winning SLF4J's
+     `ServiceLoader` provider race with an incompatible bundled
+     runtime. Fixed by re-zipping each jar into the sample's own
+     `build/` directory with its signature files and its
+     `org/slf4j/**`/`org/apache/logging/**` trees stripped before
+     adding it to `runtimeOnly` -- every other (real, proprietary SDK)
+     class copied through byte-for-byte.
+  2. Separately, the same jars bundle an older `kotlinx-serialization`
+     runtime (the SDK is Kotlin-based); Spring MVC auto-detects it and
+     registers a Kotlin-serialization `HttpMessageConverter` candidate
+     that fails with `NoSuchMethodError` against a newer API Spring
+     6.2 expects. Left un-stripped this time (plausibly load-bearing
+     for the Arqit SDK's own internal Kotlin code) -- instead,
+     `WebConfig` (a `WebMvcConfigurer`) removes just that one
+     converter from Spring's list, leaving Jackson (the only converter
+     these samples actually use) untouched.
 
 ---
 

@@ -103,6 +103,20 @@ dependencies {
     // package's tests construct real uk.arqit.device.* objects at
     // runtime (no live device to test against — see package-info.java),
     // so nothing here actually needs the SDK on the test JVM's classpath.
+    //
+    // EXCEPTION: ArqitRealCloudEndToEndTest deliberately does construct
+    // real uk.arqit.device.* objects — but only runs when
+    // ARQIT_CLIENT_CONFIG/ARQIT_SERVER_CONFIG are explicitly set (see
+    // its own Javadoc), which nobody sets in a normal dev/CI run. Gated
+    // on those same two env vars so the default `./gradlew test` never
+    // adds these jars to testRuntimeOnly, and therefore never risks the
+    // shadowing regression above — only a deliberate, isolated
+    // invocation of that one test does, and it should be run alone
+    // (`./gradlew test --tests ArqitRealCloudEndToEndTest`), not
+    // alongside the rest of the suite.
+    if (System.getenv("ARQIT_CLIENT_CONFIG") != null && System.getenv("ARQIT_SERVER_CONFIG") != null) {
+        testRuntimeOnly(arqitSdkJars)
+    }
 
     testImplementation(platform("org.junit:junit-bom:5.11.0"))
     testImplementation("org.junit.jupiter:junit-jupiter")
@@ -119,9 +133,7 @@ if (!arqitSdkPresent) {
     }
     tasks.named<JavaCompile>("compileTestJava") {
         exclude(
-            "ai/stls/core/providers/arqit/ArqitKeyNotifierTest.java",
-            "ai/stls/core/providers/arqit/KeyProviderClientArqitTest.java",
-            "ai/stls/core/providers/arqit/KeyProviderServerArqitTest.java",
+            "ai/stls/core/providers/arqit/ArqitRealCloudEndToEndTest.java",
         )
     }
 }

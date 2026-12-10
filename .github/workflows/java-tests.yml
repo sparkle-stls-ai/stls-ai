@@ -1,0 +1,56 @@
+name: Java package tests
+
+# Runs java/stls-core's own test suite on every push/PR that touches
+# it. No CI coverage existed for this package before (issue #94's
+# port): python/stls-core and node/stls-core already have this via
+# python-tests.yml / node-tests.yml.
+#
+# No service containers: PostgresLoader has no real-Postgres test yet
+# (same caveat as python/stls-core's own); the Redis-backed tests
+# (RedisSessionCacheTest, RedisKeyCacheTest, RedisArqitKeyStoreTest,
+# ApiKeyManagerTest) spawn and tear down their own disposable
+# redis-server process directly (ProcessBuilder, not a TCP connection
+# to a remote host) and self-skip via Assumptions if the binary isn't
+# on PATH — so `redis-server` is installed on the runner below purely
+# to get real coverage instead of a silent skip, not because anything
+# here dials out to a separate service.
+#
+# ArqitRealCloudEndToEndTest always skips here: it needs
+# ARQIT_CLIENT_CONFIG/ARQIT_SERVER_CONFIG pointing at real,
+# already-provisioned Arqit devices (see
+# java/stls-core/arqit_sdk/notes.txt, gitignored, local-only), which
+# this workflow never sets — by design, not an oversight. See that
+# test's own Javadoc and build.gradle.kts for why the Arqit SDK jars
+# themselves (proprietary, never committed) aren't needed here either.
+on:
+  push:
+    paths:
+      - "java/stls-core/**"
+      - ".github/workflows/java-tests.yml"
+  pull_request:
+    paths:
+      - "java/stls-core/**"
+      - ".github/workflows/java-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "gradle"
+
+      - name: Install redis-server (for the Redis-backed tests' self-spawned instance)
+        run: sudo apt-get update && sudo apt-get install -y redis-server
+
+      - name: Run tests
+        working-directory: java/stls-core
+        run: ./gradlew test --console=plain

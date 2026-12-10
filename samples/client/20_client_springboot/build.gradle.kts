@@ -1,0 +1,90 @@
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+plugins {
+    java
+    id("org.springframework.boot") version "3.5.16"
+    id("io.spring.dependency-management") version "1.1.7"
+}
+
+group = "ai.stls.samples"
+version = "0.0.0"
+
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+// Same Arqit SDK jars java/stls-core itself builds against — see
+// samples/server/20_server_springboot/build.gradle.kts for the full
+// rationale (not gated on KEY_PROVIDER_NAME=arqit at build-script
+// level, and re-zipped rather than added raw, both for the same
+// reasons documented there).
+val arqitSdkRawDir = file("../../../java/stls-core/arqit_sdk")
+val arqitSdkRuntimeDir = layout.buildDirectory.dir("arqit-sdk-runtime").get().asFile
+
+val stripArqitSdkJars by tasks.registering {
+    val inputJars = fileTree(arqitSdkRawDir) {
+        include("**/*.jar")
+        exclude("**/arqit-quantumcloud-registration/**")
+    }
+    inputs.files(inputJars)
+    outputs.dir(arqitSdkRuntimeDir)
+
+    doLast {
+        arqitSdkRuntimeDir.mkdirs()
+        inputJars.forEach { jarFile ->
+            val outFile = arqitSdkRuntimeDir.resolve(jarFile.name)
+            ZipFile(jarFile).use { zip ->
+                ZipOutputStream(outFile.outputStream()).use { out ->
+                    zip.entries().asSequence().forEach { entry ->
+                        val name = entry.name
+                        val isSignatureFile = name.startsWith("META-INF/") &&
+                                (name.endsWith(".SF") || name.endsWith(".RSA") || name.endsWith(".DSA"))
+                        // See samples/server/20_server_springboot/build.gradle.kts:
+                        // these jars bundle the FULL slf4j-api and
+                        // log4j-core/api libraries, not just a binder.
+                        val isLoggingBinder = name.startsWith("org/slf4j/") ||
+                                name.startsWith("org/apache/logging/") ||
+                                name.startsWith("META-INF/versions/9/org/apache/logging/") ||
+                                name.startsWith("META-INF/services/org.slf4j.") ||
+                                name.startsWith("META-INF/services/org.apache.logging.")
+                        if (!isSignatureFile && !isLoggingBinder) {
+                            out.putNextEntry(ZipEntry(name))
+                            if (!entry.isDirectory) {
+                                zip.getInputStream(entry).copyTo(out)
+                            }
+                            out.closeEntry()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation("org.springframework.boot:spring-boot-starter")
+    // Jackson only (ObjectMapper/annotations) — not spring-boot-starter-web,
+    // since this is a one-shot CLI app with no embedded server
+    // (WebApplicationType.NONE in ClientApplication.main).
+    implementation("org.springframework.boot:spring-boot-starter-json")
+    implementation("ai.stls:stls-core")
+    runtimeOnly(fileTree(arqitSdkRuntimeDir) { include("**/*.jar") })
+
+    testImplementation("org.springframework.boot:spring-boot-starter-test")
+}
+
+tasks.matching { it.name in setOf("bootRun", "bootJar", "jar", "test") }.configureEach {
+    dependsOn(stripArqitSdkJars)
+}
+
+tasks.test {
+    useJUnitPlatform()
+}
