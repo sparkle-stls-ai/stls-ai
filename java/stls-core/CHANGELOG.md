@@ -114,6 +114,24 @@ no new release cut, same package, more of it ported.
 - No Arqit provider, no PQC key-provider factory dispatch, no
   Redis-backed session cache, no auth, no encryption-at-rest.
 
+### Added (later the same day, third increment)
+- `ai.stls.core.providers.KeyProviderFactory`/`KeySessionProviderFactory`
+  — full port of `stls_core_providers_factory.py`/`providers/factory.ts`,
+  simplified by construction rather than by omission: Node's version has
+  to special-case `arqit_py` because it needs a role-specific sidecar
+  socket (SERVER and CLIENT must be two different sidecar processes);
+  Java's native `arqit` provider has no such concern at this layer, so
+  `KeyProviderFactory.getProvider("arqit")` is just a recognized name
+  that throws a clear "not implemented yet" `IllegalStateException`
+  until `providers.arqit` exists, instead of the generic
+  "unsupported provider" `IllegalArgumentException` for anything else.
+  New `GetSessionProviderOptions` record (immutable, `with*` copies).
+
+### Not included (by design, still, third increment)
+- No Arqit provider (`KeyProviderFactory` already recognizes the name
+  and fails clearly, but doesn't implement it), no Redis-backed session
+  cache, no auth, no encryption-at-rest.
+
 ---
 
 ## [0.1.12] — 2026-12-10

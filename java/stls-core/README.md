@@ -12,14 +12,15 @@ exactly like `python/stls-core` has no FastAPI dependency and
 **Status: scaffold, growing.** The crypto core (`ai.stls.core.crypto`),
 both the `base` and `pqc` key providers, the in-memory session cache,
 both handshake flows (standard and PQC), the HTTP retry helper, and the
-client-side HTTP handshake driver are ported and verified with a JUnit
-mirror of the Python/Node test suite — enough for a full, real
-client-to-server handshake + encrypted round trip against either
-provider over real HTTP, no mocking. Everything else — Redis-backed
-sessions, the Arqit provider, auth, at-rest encryption — is laid out as
-packages with a `package-info.java` pointing at the exact Python/Node
-source to port from, but not implemented yet. See
-[Porting status](#porting-status).
+client-side HTTP handshake driver, and the provider factories
+(`KeyProviderFactory`/`KeySessionProviderFactory`, dispatching `base`/
+`pqc` by name) are ported and verified with a JUnit mirror of the
+Python/Node test suite — enough for a full, real client-to-server
+handshake + encrypted round trip against either provider over real
+HTTP, no mocking. Everything else — Redis-backed sessions, the Arqit
+provider, auth, at-rest encryption — is laid out as packages with a
+`package-info.java` pointing at the exact Python/Node source to port
+from, but not implemented yet. See [Porting status](#porting-status).
 
 ## Porting status
 
@@ -30,7 +31,7 @@ source to port from, but not implemented yet. See
 | `providers/..._base.py` | `providers/base.ts` | `providers/base/` | ✅ | — |
 | `providers/..._pqc.py` | `providers/pqc.ts` | `providers/pqc/` (`PqcCrypto`, `PqcKeyStore`, `KeySessionProviderPqc`, `KeyProviderClientPqc`, `KeyProviderServerPqc`, `KeyProviderPqc`) | ✅ | BouncyCastle (`org.bouncycastle.crypto.params.MLKEM*`) for ML-KEM-768 (FIPS 203 final — pinned to BC 1.87, since 1.78.1 only has the pre-final draft "Kyber"), BC's X25519 for the other half; own JUnit round-trip coverage (no liboqs-python/@noble vectors exercised — not cross-language verified, unlike `base`); ML-KEM private key kept as a live BC object, not raw bytes, see `PqcCrypto`'s Javadoc |
 | `providers/..._arqit_py.py` | `providers/arqit-sidecar.ts` | `providers/arqit/` | ⬜ | will be **native**, not a sidecar — a Java/Kotlin Arqit SDK exists (`uk.arqit.device.*`), see [Arqit SDK setup](#arqit-sdk-setup) |
-| `providers/..._factory.py` | `providers/factory.ts` | — | ⬜ | now meaningful (`base` + `pqc` exist) but not ported yet |
+| `providers/..._factory.py` | `providers/factory.ts` | `providers/` (`KeyProviderFactory`, `KeySessionProviderFactory`) | ✅ | simpler than Node's: no sidecar/socket-role resolution to carry (`arqit` here is native, not a sidecar), so it just dispatches `base`/`pqc` by name and gives a clear "recognized but not implemented yet" error for `arqit`; `GetSessionProviderOptions` (immutable record, `with*` copies) stands in for Python's kwargs / the TS options object |
 | `stls_core_session.py` (memory) | `session.ts` (memory) | `session/` (`SessionCache`, `InMemorySessionCache`, `SessionCacheFactory`) | ✅ | unit-verified against the M13-M16 max-age cases in `session.smoke.ts` (issue #6); `synchronized` throughout — unlike Python/Node, a Spring deployment is genuinely multi-threaded |
 | `stls_core_session.py` (redis) | `session-redis.ts` | `session/` | ⬜ | `SessionCacheFactory.build()` recognizes `SESSION_CACHE_BACKEND=redis` but throws `UnsupportedOperationException` — no Redis client dependency pulled in yet |
 | `stls_core_handshake.py` | `handshake.ts` | `handshake/` (`Handshake.performHandshake`, `Handshake.verifyHandshakeProof`) | ✅ | unit-verified against the H01-H18 cases in `handshake.smoke.ts`, incl. all six proof-tampering checks (issue #36); async via `CompletableFuture` — see the class Javadoc for how failures surface (`CompletionException`-wrapped) |
