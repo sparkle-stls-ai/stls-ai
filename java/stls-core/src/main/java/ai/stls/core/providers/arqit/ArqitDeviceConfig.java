@@ -45,16 +45,37 @@ public final class ArqitDeviceConfig {
     public String provisioningApiUrl;
     public String policyApiUrl;
     public String dsccApiOverrideUrl;
-    public String socketReceiverIpAddress;
-    public int socketReceiverPort;
+    /**
+     * Unused by the SERVER role in practice (a receiver doesn't dial
+     * out), but a previously-verified-working real-cloud Java
+     * integration never leaves these two null/0 even on the receiver
+     * side — defaulted rather than left at Java's own null/0 default
+     * for the same reason (see {@link KeyProviderServerArqit}'s own
+     * {@code PeeringClientConfig} construction).
+     */
+    public String socketReceiverIpAddress = "localhost";
+    public int socketReceiverPort = 8443;
     public int socketListeningPort;
-    public int socketTimeoutMs = 30_000;
-    public String hashFunction = "SHA256";
-    public String[] supportedHashFunctions = {"SHA256"};
+    /**
+     * {@code PeeringClientConfig}'s own socket-timeout parameter — in
+     * seconds, not milliseconds, despite this field's own name (kept
+     * for JSON-schema stability; corrected after comparing against a
+     * previously-verified-working real-cloud Java integration, which
+     * hardcodes a small value here, not a millisecond-scale one).
+     */
+    public int socketTimeoutMs = 10;
+    /** Must be a valid {@code java.security.MessageDigest} algorithm name (hyphenated), not "SHA256". */
+    public String hashFunction = "SHA-256";
+    public String[] supportedHashFunctions = {"SHA-256", "SHA-512"};
     public long httpRequestTimeoutMs = 30_000L;
     public long expiryTimeToleranceMs = 60_000L;
-    /** ECDH curve for bilocation key agreement: "NoECDH" | "P256" | "P384" | "P521". */
-    public String curve = "P256";
+    /**
+     * ECDH curve for bilocation key agreement: "NoECDH" | "P256" | "P384" | "P521".
+     * Defaults to "NoECDH", matching a previously-verified-working
+     * real-cloud Java integration — not independently confirmed
+     * whether P256/P384/P521 also work, just not assumed by default.
+     */
+    public String curve = "NoECDH";
 
     public static ArqitDeviceConfig fromFile(Path path) throws IOException {
         return MAPPER.readValue(Files.readString(path), ArqitDeviceConfig.class);

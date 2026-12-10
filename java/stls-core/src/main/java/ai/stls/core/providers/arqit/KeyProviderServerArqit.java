@@ -127,11 +127,20 @@ public final class KeyProviderServerArqit implements KeyProviderServer {
             KeyManager sdkKeyManager = new KeyManager();
             ArqitKeyNotifier notifier = new ArqitKeyNotifier(keyStore, sdkKeyManager);
 
+            // receiverIPAddress/receiverPort (1st/2nd) are unused by a
+            // receiver in practice, but a previously-verified-working
+            // real-cloud Java integration never passes null/0 for them
+            // even on the receiver side — passing the config's own
+            // values here (rather than a literal null/0) mirrors that
+            // and avoids relying on unconfirmed null-handling in the
+            // real SDK. See KeyProviderClientArqit's own PeeringClientConfig
+            // call for the 17/19/20 non-null rationale.
             PeeringClientConfig peeringConfig = new PeeringClientConfig(
-                    null, 0, config.socketListeningPort, config.region, metadataStore,
-                    config.dsccApiOverrideUrl, config.hashFunction, config.supportedHashFunctions,
-                    config.socketTimeoutMs, null, null, null, null, null, null, null, null,
-                    config.httpRequestTimeoutMs, null, null, null);
+                    config.socketReceiverIpAddress, config.socketReceiverPort, config.socketListeningPort,
+                    config.region, metadataStore, config.dsccApiOverrideUrl, config.hashFunction,
+                    config.supportedHashFunctions, config.socketTimeoutMs,
+                    null, null, null, null, null, null, null,
+                    true, config.httpRequestTimeoutMs, false, "", null);
             SocketReceiverClient server = new SocketReceiverClient(peeringConfig, policyClient);
             sdkReceiver = server;
             LOG.log(Level.INFO, "[KeyProviderServerArqit] listening on port {0}", config.socketListeningPort);

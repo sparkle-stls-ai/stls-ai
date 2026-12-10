@@ -360,6 +360,36 @@ no new release cut, same package, more of it ported.
   against a real Arqit device — this is now the only thing standing
   between this provider and parity with python/stls-core's `arqit_py`.
 
+### Fixed (later the same day, eighth increment)
+- `ArqitDeviceConfig`/`KeyProviderClientArqit`/`KeyProviderServerArqit` —
+  four real correctness bugs found by comparing against a separate,
+  previously-verified-working real-cloud Java integration against the
+  same Arqit account (not this repository): (1) `PeeringClientConfig`'s
+  `mqttInitiatorManagesBrokerConnection`/`mqttPeeringTlsEnabled`/
+  `mqttTopicPartitionPrefix` parameters were passed `null` — changed to
+  `true`/`false`/`""` respectively, since the real SDK's Kotlin
+  signature may not treat them as nullable despite the Java-visible
+  boxed/reference types (risk: `NullPointerException` at construction,
+  never reached by any unit test since none of them construct a real
+  `PeeringClientConfig`); (2) the default `hashFunction`/
+  `supportedHashFunctions` used `"SHA256"`-style names, not the
+  hyphenated `"SHA-256"` form Java's own `MessageDigest` (and the real
+  SDK) actually expect; (3) the default `curve` was `"P256"` (an
+  unconfirmed guess) — changed to `"NoECDH"`, the value the verified
+  reference actually uses; (4) `PeeringClientConfig`'s own
+  socket-timeout parameter is in **seconds**, not milliseconds despite
+  the field's `*Ms` name — default changed from `30_000` to `10`, kept
+  the field name for JSON-schema stability but corrected the Javadoc
+  and the value. Also stopped passing a literal `null`/`0` for
+  `receiverIPAddress`/`receiverPort` on the SERVER role's
+  `PeeringClientConfig` (unused there in practice, but the verified
+  reference never leaves them null either) — `ArqitDeviceConfig` now
+  defaults them to `"localhost"`/`8443`. None of this changes any
+  already-passing test's *outcome* (no test exercised real SDK
+  construction before or after), but it was real, latent, same-day
+  risk ahead of the first live-cloud attempt — worth fixing before
+  spending a real registration/authentication attempt on it, not after.
+
 ---
 
 ## [0.1.12] — 2026-12-10

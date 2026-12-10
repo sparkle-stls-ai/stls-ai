@@ -32,9 +32,9 @@ class ArqitDeviceConfigTest {
                   "socketReceiverIpAddress": "10.0.0.5",
                   "socketReceiverPort": 9443,
                   "socketListeningPort": 9444,
-                  "socketTimeoutMs": 15000,
-                  "hashFunction": "SHA384",
-                  "supportedHashFunctions": ["SHA256", "SHA384"],
+                  "socketTimeoutMs": 15,
+                  "hashFunction": "SHA-384",
+                  "supportedHashFunctions": ["SHA-256", "SHA-384"],
                   "httpRequestTimeoutMs": 20000,
                   "expiryTimeToleranceMs": 5000,
                   "curve": "P384"
@@ -53,9 +53,9 @@ class ArqitDeviceConfigTest {
         assertEquals("10.0.0.5", config.socketReceiverIpAddress);
         assertEquals(9443, config.socketReceiverPort);
         assertEquals(9444, config.socketListeningPort);
-        assertEquals(15000, config.socketTimeoutMs);
-        assertEquals("SHA384", config.hashFunction);
-        assertArrayEquals(new String[]{"SHA256", "SHA384"}, config.supportedHashFunctions);
+        assertEquals(15, config.socketTimeoutMs);
+        assertEquals("SHA-384", config.hashFunction);
+        assertArrayEquals(new String[]{"SHA-256", "SHA-384"}, config.supportedHashFunctions);
         assertEquals(20000L, config.httpRequestTimeoutMs);
         assertEquals(5000L, config.expiryTimeToleranceMs);
         assertEquals("P384", config.curve);
@@ -78,12 +78,33 @@ class ArqitDeviceConfigTest {
 
         ArqitDeviceConfig config = ArqitDeviceConfig.fromFile(file);
 
-        assertEquals(30_000, config.socketTimeoutMs);
-        assertEquals("SHA256", config.hashFunction);
-        assertArrayEquals(new String[]{"SHA256"}, config.supportedHashFunctions);
+        assertEquals(10, config.socketTimeoutMs);
+        assertEquals("SHA-256", config.hashFunction);
+        assertArrayEquals(new String[]{"SHA-256", "SHA-512"}, config.supportedHashFunctions);
         assertEquals(30_000L, config.httpRequestTimeoutMs);
         assertEquals(60_000L, config.expiryTimeToleranceMs);
-        assertEquals("P256", config.curve);
+        assertEquals("NoECDH", config.curve);
+    }
+
+    @Test
+    void serverRoleDefaultsApplyWhenReceiverFieldsAreOmitted(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("server-only-config.json");
+        Files.writeString(file, """
+                {
+                  "deviceMetadataFilepath": "/tmp/device-metadata.json",
+                  "devicePolicyFilepath": "/tmp/device-policy.json",
+                  "region": "eu-west-2",
+                  "authenticationApiUrl": "https://auth.example.arqit.uk",
+                  "provisioningApiUrl": "https://provisioning.example.arqit.uk",
+                  "policyApiUrl": "https://policy.example.arqit.uk",
+                  "socketListeningPort": 9444
+                }
+                """);
+
+        ArqitDeviceConfig config = ArqitDeviceConfig.fromFile(file);
+
+        assertEquals("localhost", config.socketReceiverIpAddress);
+        assertEquals(8443, config.socketReceiverPort);
     }
 
     @Test

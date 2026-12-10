@@ -126,12 +126,20 @@ public final class KeyProviderClientArqit implements KeyProviderClient {
 
                 ArqitKeyNotifier notifier = new ArqitKeyNotifier(keyStore, null);
 
+                // MQTT fields (10-16) stay null — this port only wires the
+                // "socket" transport. Positions 17/19/20 are NOT left null,
+                // though: a previously-verified-working real-cloud Java
+                // integration passes explicit non-null values there even
+                // for plain socket peering (true/false/""), which this
+                // mirrors defensively — the real SDK's Kotlin signature may
+                // not treat those three as nullable despite the Java-visible
+                // boxed/reference types.
                 PeeringClientConfig peeringConfig = new PeeringClientConfig(
                         config.socketReceiverIpAddress, config.socketReceiverPort, config.socketListeningPort,
                         config.region, metadataStore, config.dsccApiOverrideUrl, config.hashFunction,
                         config.supportedHashFunctions, config.socketTimeoutMs,
-                        null, null, null, null, null, null, null, null,
-                        config.httpRequestTimeoutMs, null, null, null);
+                        null, null, null, null, null, null, null,
+                        true, config.httpRequestTimeoutMs, false, "", null);
                 SocketInitiatorClient client = new SocketInitiatorClient(peeringConfig);
 
                 // Built BEFORE starting the negotiation thread, not after — see
