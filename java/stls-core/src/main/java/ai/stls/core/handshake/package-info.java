@@ -2,20 +2,24 @@
  * Server-side {@code /stls/handshake} and {@code /stls/pqc/handshake}
  * request/response flows
  * ({@link ai.stls.core.handshake.Handshake#performHandshake},
- * {@link ai.stls.core.handshake.HandshakePqc#performPqcHandshake}) and
- * the client-side proof checks
+ * {@link ai.stls.core.handshake.HandshakePqc#performPqcHandshake}), the
+ * client-side proof checks
  * ({@link ai.stls.core.handshake.Handshake#verifyHandshakeProof},
- * {@link ai.stls.core.handshake.HandshakePqc#verifyPqcHandshakeProof}).
+ * {@link ai.stls.core.handshake.HandshakePqc#verifyPqcHandshakeProof}),
+ * and the client-side HTTP driver
+ * ({@link ai.stls.core.handshake.ClientHandshake#performClientHandshake},
+ * {@link ai.stls.core.handshake.ClientHandshake#performPqcClientHandshake})
+ * built on {@code java.net.http.HttpClient} (JDK 11+, no extra
+ * dependency) plus {@link ai.stls.core.httpretry.HttpRetry}.
  *
  * Port of python/stls-core's stls_core_handshake.py /
- * stls_core_handshake_pqc.py and node/stls-core's handshake.ts /
- * handshake-pqc.ts.
+ * stls_core_handshake_pqc.py / stls_core_client_handshake.py and
+ * node/stls-core's handshake.ts / handshake-pqc.ts / client-handshake.ts.
  *
- * Not yet ported: the client-side handshake driver with HTTP transport
- * and session-expiry retry (stls_core_client_handshake.py /
- * client-handshake.ts) — this package only has the pieces that don't
- * need an HTTP client: building a request, running the server side,
- * and verifying a response's proof.
+ * Note: the Python/Node client-handshake only retries transient HTTP
+ * failures (via httpretry); it does not retry on session expiry — that
+ * logic, where it exists, lives one layer up (e.g. stls_a2a's
+ * STLSHttpxTransport), out of scope for stls-core itself.
  *
  * This is where Spring Boot issue #94's {@code /stls/handshake}
  * {@code @RestController} and the client-side

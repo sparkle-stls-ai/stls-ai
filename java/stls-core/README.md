@@ -10,14 +10,15 @@ exactly like `python/stls-core` has no FastAPI dependency and
 `node/stls-core` has no Express dependency.
 
 **Status: scaffold, growing.** The crypto core (`ai.stls.core.crypto`),
-both the `base` and `pqc` key providers, the in-memory session cache
-and both handshake flows (standard and PQC) are ported and verified
-with a JUnit mirror of the Python/Node test suite — enough for a full,
-real handshake + encrypted round trip against either provider.
-Everything else — Redis-backed sessions, the Arqit provider, the
-client-side HTTP handshake driver, auth, at-rest encryption — is laid
-out as packages with a `package-info.java` pointing at the exact
-Python/Node source to port from, but not implemented yet. See
+both the `base` and `pqc` key providers, the in-memory session cache,
+both handshake flows (standard and PQC), the HTTP retry helper, and the
+client-side HTTP handshake driver are ported and verified with a JUnit
+mirror of the Python/Node test suite — enough for a full, real
+client-to-server handshake + encrypted round trip against either
+provider over real HTTP, no mocking. Everything else — Redis-backed
+sessions, the Arqit provider, auth, at-rest encryption — is laid out as
+packages with a `package-info.java` pointing at the exact Python/Node
+source to port from, but not implemented yet. See
 [Porting status](#porting-status).
 
 ## Porting status
@@ -34,8 +35,8 @@ Python/Node source to port from, but not implemented yet. See
 | `stls_core_session.py` (redis) | `session-redis.ts` | `session/` | ⬜ | `SessionCacheFactory.build()` recognizes `SESSION_CACHE_BACKEND=redis` but throws `UnsupportedOperationException` — no Redis client dependency pulled in yet |
 | `stls_core_handshake.py` | `handshake.ts` | `handshake/` (`Handshake.performHandshake`, `Handshake.verifyHandshakeProof`) | ✅ | unit-verified against the H01-H18 cases in `handshake.smoke.ts`, incl. all six proof-tampering checks (issue #36); async via `CompletableFuture` — see the class Javadoc for how failures surface (`CompletionException`-wrapped) |
 | `stls_core_handshake_pqc.py` | `handshake-pqc.ts` | `handshake/` (`HandshakePqc`) | ✅ | unit-verified against the P01-P04 proof-tampering cases in `handshake.smoke.ts`, plus two full local round trips (provider-based and free-function client paths) that neither Python nor Node has as a same-process unit test |
-| `stls_core_client_handshake.py` | `client-handshake.ts` | `handshake/` | ⬜ | client-side HTTP driver, incl. session-expiry retry — needs an HTTP client choice (unlike the rest of this package, no dependency picked yet) |
-| `stls_core_http_retry.py` | `http-retry.ts` | `httpretry/` | ⬜ | — |
+| `stls_core_client_handshake.py` | `client-handshake.ts` | `handshake/` (`ClientHandshake.performClientHandshake`, `ClientHandshake.performPqcClientHandshake`) | ✅ | built on `java.net.http.HttpClient` (JDK 11+, no extra dependency) — no new library needed, unlike Python (httpx) or Node (global `fetch`); verified end-to-end against a real local `com.sun.net.httpserver.HttpServer` (JDK built-in), not mocked — exercises the full client/server round trip over real HTTP for both flows; `options` are small immutable records (`PerformClientHandshakeOptions`, `PerformPqcClientHandshakeOptions`) with `with*` copy methods, Java's idiom for the optional-kwargs pattern Python/Node get for free |
+| `stls_core_http_retry.py` | `http-retry.ts` | `httpretry/` (`HttpRetry.sendWithRetry`) | ✅ | same env vars (`STLS_HTTP_RETRY_ATTEMPTS`, `STLS_HTTP_RETRY_BACKOFF_SECONDS`), same transient-failure definition (thrown connection error or 502/503/504, never a 4xx or other 5xx); linear backoff via `CompletableFuture.delayedExecutor`, no blocking `Thread.sleep` |
 | `stls_core_atrest.py` | `atrest.ts` | `atrest/` | ⬜ | opt-in encryption at rest, issue #20 |
 | `auth/*.py` | `auth/*.ts` | `auth/` | ⬜ | API-key auth, incl. Postgres/Redis loaders |
 

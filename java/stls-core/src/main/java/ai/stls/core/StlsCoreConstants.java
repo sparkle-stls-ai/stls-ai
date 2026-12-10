@@ -63,6 +63,8 @@ public final class StlsCoreConstants {
     public static final String ENV_AUTH_PG_DSN = "AUTH_PG_DSN";
     public static final String ENV_AUTH_KEY_TTL = "AUTH_KEY_TTL";
     public static final String ENV_AUTH_REFRESH_INTERVAL = "AUTH_REFRESH_INTERVAL";
+    public static final String ENV_HTTP_RETRY_ATTEMPTS = "STLS_HTTP_RETRY_ATTEMPTS";
+    public static final String ENV_HTTP_RETRY_BACKOFF_SECONDS = "STLS_HTTP_RETRY_BACKOFF_SECONDS";
 
     // STLS handshake endpoints
     public static final String HANDSHAKE_PATH = "/stls/handshake";

@@ -79,9 +79,40 @@ no new release cut, same package, more of it ported.
 ### Not included (by design, still)
 - No Arqit provider, no PQC key-provider factory dispatch (the plain
   `providers/..._factory.py`/`factory.ts` port — meaningful now that
-  `base` and `pqc` both exist, just not done yet), no client-side HTTP
-  handshake driver, no Redis-backed session cache, no auth, no
-  encryption-at-rest.
+  `base` and `pqc` both exist, just not done yet), no Redis-backed
+  session cache, no auth, no encryption-at-rest.
+
+### Added (later the same day, second increment)
+- `ai.stls.core.httpretry.HttpRetry` — full port of
+  `stls_core_http_retry.py`/`http-retry.ts`: same env vars
+  (`STLS_HTTP_RETRY_ATTEMPTS` default 2, `STLS_HTTP_RETRY_BACKOFF_SECONDS`
+  default 1.0), same transient-failure definition (thrown connection
+  error or HTTP 502/503/504, never a 4xx or other 5xx), linear backoff.
+  Built on `java.net.http.HttpResponse`; backoff delay via
+  `CompletableFuture.delayedExecutor` rather than a blocking sleep.
+- `ai.stls.core.handshake.ClientHandshake`
+  (`performClientHandshake`/`performPqcClientHandshake`) — full port of
+  `stls_core_client_handshake.py`/`client-handshake.ts`. Uses
+  `java.net.http.HttpClient` (JDK 11+, built in) instead of pulling in a
+  third-party HTTP library — Python needed httpx, Node used the global
+  `fetch`, Java needs nothing new. New `PerformClientHandshakeOptions`/
+  `PerformPqcClientHandshakeOptions` records (immutable, `with*` copy
+  methods) stand in for Python's keyword arguments / the TS options
+  object. Verified end-to-end against a real local
+  `com.sun.net.httpserver.HttpServer` (also JDK built-in) running the
+  actual `Handshake`/`HandshakePqc` server-side logic — a genuine
+  client/server round trip over real HTTP, not a mock, for both the
+  standard and PQC flows; also covers a wrong-key proof failure, a
+  non-2xx response, and a malformed PQC response.
+- Note: confirmed by re-reading `stls_core_client_handshake.py` that
+  stls-core's client handshake itself has no session-expiry retry logic
+  in any language — that concern lives one layer up (e.g. stls_a2a's
+  `STLSHttpxTransport`), out of scope for this package. Updated this
+  package's own `package-info.java` to say so explicitly.
+
+### Not included (by design, still, second increment)
+- No Arqit provider, no PQC key-provider factory dispatch, no
+  Redis-backed session cache, no auth, no encryption-at-rest.
 
 ---
 
