@@ -14,22 +14,26 @@ both the `base` and `pqc` key providers, the in-memory session cache,
 both handshake flows (standard and PQC), the HTTP retry helper, and the
 client-side HTTP handshake driver, the provider factories
 (`KeyProviderFactory`/`KeySessionProviderFactory`, dispatching `base`/
-`pqc` by name), encryption-at-rest (`AtRestCipher`), the Redis-backed
-session cache, API-key auth (`ai.stls.core.auth`, incl. the
-Postgres/Redis loaders, revocation, and the background refresher), and
-the Arqit key-store layer (`ai.stls.core.providers.arqit`'s
-`ArqitKeyStore`/`InMemoryArqitKeyStore`/`RedisArqitKeyStore`/
-`KeySessionProviderArqit` — fully self-contained, no real Arqit cloud
-needed) are ported and verified with a JUnit mirror of the Python/Node
-test suite — enough for a full, real client-to-server handshake +
-encrypted round trip against either provider over real HTTP, no
-mocking, with sessions surviving a process restart via a real Redis.
-What's left — the actual SDK-calling Arqit provider
-(`KeyProviderClientArqit`/`KeyProviderServerArqit`/`KeyProviderArqit`)
-— needs the real Arqit Java SDK jars, a real device identity, and a
-live cloud session to negotiate keys against; it's laid out with a
-detailed scoping note in the package's own `package-info.java` but not
-implemented yet. See [Porting status](#porting-status).
+`pqc`/`arqit` by name), encryption-at-rest (`AtRestCipher`), the
+Redis-backed session cache, API-key auth (`ai.stls.core.auth`, incl.
+the Postgres/Redis loaders, revocation, and the background refresher),
+and the whole Arqit provider — the key-store layer
+(`ArqitKeyStore`/`InMemoryArqitKeyStore`/`RedisArqitKeyStore`/
+`KeySessionProviderArqit`, fully self-contained) and the SDK-calling
+provider (`KeyProviderClientArqit`/`KeyProviderServerArqit`/
+`KeyProviderArqit`, native — talks to the real Arqit Java SDK
+in-process, no sidecar) — are ported and verified with a JUnit mirror
+of the Python/Node test suite — enough for a full, real
+client-to-server handshake + encrypted round trip against `base`/`pqc`
+over real HTTP, no mocking, with sessions surviving a process restart
+via a real Redis. The SDK-calling Arqit provider itself has **not**
+been exercised against a real Arqit device/cloud session — only
+compiled and unit-tested against the real SDK's class/method
+signatures; see its package's `package-info.java` for the full
+scoping note and deliberate gaps (MQTT transport, SSL client certs,
+device registration — all out of scope for this increment, same as
+python/stls-core's `arqit_py` provider). See
+[Porting status](#porting-status).
 
 ## Porting status
 
@@ -41,8 +45,8 @@ implemented yet. See [Porting status](#porting-status).
 | `providers/..._pqc.py` | `providers/pqc.ts` | `providers/pqc/` (`PqcCrypto`, `PqcKeyStore`, `KeySessionProviderPqc`, `KeyProviderClientPqc`, `KeyProviderServerPqc`, `KeyProviderPqc`) | ✅ | BouncyCastle (`org.bouncycastle.crypto.params.MLKEM*`) for ML-KEM-768 (FIPS 203 final — pinned to BC 1.87, since 1.78.1 only has the pre-final draft "Kyber"), BC's X25519 for the other half; own JUnit round-trip coverage (no liboqs-python/@noble vectors exercised — not cross-language verified, unlike `base`); ML-KEM private key kept as a live BC object, not raw bytes, see `PqcCrypto`'s Javadoc |
 | `stls_core_providers_keystore.py` | — (python-only; Node has no equivalent, sidecar carries its own state) | `providers/arqit/` (`ArqitKeyStore`, `InMemoryArqitKeyStore`, `RedisArqitKeyStore`, `ArqitKeyStoreFactory`) | ✅ | fully self-contained — no real Arqit cloud or SDK dependency; same `stls:ks:{ns}:...` Redis wire layout as Python, optional `STLS_CORE_ATREST_KEY` sealing, and the device-level owner lock from python/stls-core issue #38; verified against a real disposable `redis-server` process the test spawns itself |
 | `stls_core_providers_arqit_py.py` (`KeySessionProviderArqitPy`) | `providers/arqit-sidecar.ts` (partial) | `providers/arqit/` (`KeySessionProviderArqit`) | ✅ | the FIFO/hint-kid key-delivery protocol against concurrent handshakes on one long-running server instance; blocking by construction, bridged to `CompletableFuture` via a dedicated daemon executor (mirrors Python's `loop.run_in_executor()`); unit-verified with `InMemoryArqitKeyStore`, no real cloud needed |
-| `stls_core_providers_arqit_py.py` (`KeyProviderClientArqitPy`/`KeyProviderServerArqitPy`/`KeyProviderArqitPy`) | `providers/arqit-sidecar.ts` (partial) | `providers/arqit/` | ⬜ | will be **native**, not a sidecar — a Java/Kotlin Arqit SDK exists (`uk.arqit.device.*`), see [Arqit SDK setup](#arqit-sdk-setup); the genuinely big, risky remainder — needs the real SDK jars, a real device identity config, and a live Arqit cloud session, none of which a disposable local JUnit test can exercise; see the package's own `package-info.java` for the full scoping note (process-wide `DeviceMetadata` singleton deadlock, FIFO ordering race, device owner-lock — all root-caused against the real cloud on the Python side, expect the same here) |
-| `providers/..._factory.py` | `providers/factory.ts` | `providers/` (`KeyProviderFactory`, `KeySessionProviderFactory`) | ✅ | simpler than Node's: no sidecar/socket-role resolution to carry (`arqit` here is native, not a sidecar), so it just dispatches `base`/`pqc` by name and gives a clear "recognized but not implemented yet" error for `arqit`; `GetSessionProviderOptions` (immutable record, `with*` copies) stands in for Python's kwargs / the TS options object |
+| `stls_core_providers_arqit_py.py` (`KeyProviderClientArqitPy`/`KeyProviderServerArqitPy`/`KeyProviderArqitPy`) | `providers/arqit-sidecar.ts` (partial) | `providers/arqit/` (`ArqitDeviceConfig`, `ArqitKeyNotifier`, `KeyProviderClientArqit`, `KeyProviderServerArqit`, `KeyProviderArqit`) | ✅ | **native**, not a sidecar — talks to the real Arqit Java SDK (`uk.arqit.device.*`) in-process; see [Arqit SDK setup](#arqit-sdk-setup); device registration is out of scope (assumed already done out-of-band, exactly matching the Python originals' own scope); only the "socket" transport is wired (MQTT, SSL client certs deliberately not — see the package's `package-info.java`); the process-wide `start()` serialization python/stls-core's provider needed after a confirmed real-cloud deadlock is carried forward by analogy (`ArqitProviderSupport.START_LOCK`) but **not independently confirmed for the real Java SDK**; compiled and unit-tested against the real SDK's class/method signatures only — **not exercised against a real Arqit device/cloud session** |
+| `providers/..._factory.py` | `providers/factory.ts` | `providers/` (`KeyProviderFactory`, `KeySessionProviderFactory`) | ✅ | simpler than Node's: no sidecar/socket-role resolution to carry (`arqit` here is native, not a sidecar); `arqit` is dispatched **reflectively** against `ai.stls.core.providers.arqit.KeyProviderArqit` (never a direct compile-time reference), so `java/stls-core` keeps building for anyone without the proprietary SDK jars — see `KeyProviderFactory`'s own Javadoc; `GetSessionProviderOptions` (immutable record, `with*` copies) stands in for Python's kwargs / the TS options object |
 | `stls_core_session.py` (memory) | `session.ts` (memory) | `session/` (`SessionCache`, `InMemorySessionCache`, `SessionCacheFactory`) | ✅ | unit-verified against the M13-M16 max-age cases in `session.smoke.ts` (issue #6); `synchronized` throughout — unlike Python/Node, a Spring deployment is genuinely multi-threaded |
 | `stls_core_session.py` (redis) | `session-redis.ts` | `session/` (`RedisSessionCache`) | ✅ | built on [Lettuce](https://lettuce.io/) (async, `CompletableFuture`-friendly — same role as Node's `redis` npm package, a hard dependency there too, unlike Python's optional `[redis]` extra); same Redis wire layout as Python/Node (interoperable on a shared instance), same env vars; `StlsDirection` stays Jackson-agnostic — the `"c2s"`/`"s2c"` wire strings are converted locally in this class; verified against a real disposable `redis-server` process the test spawns itself (self-contained, no external Redis needed to run `./gradlew test`), mirroring node's R15-R18 max-age cases plus direction round-tripping; the `STLS_CORE_ATREST_KEY` integration itself isn't exercised there (no env-var mutation in this test suite — see `AtRestCipher`'s own direct coverage) |
 | `stls_core_handshake.py` | `handshake.ts` | `handshake/` (`Handshake.performHandshake`, `Handshake.verifyHandshakeProof`) | ✅ | unit-verified against the H01-H18 cases in `handshake.smoke.ts`, incl. all six proof-tampering checks (issue #36); async via `CompletableFuture` — see the class Javadoc for how failures surface (`CompletionException`-wrapped) |
@@ -60,9 +64,9 @@ Legend: ✅ ported and verified · ⬜ not ported (package exists with a `packag
 bridges to Python's `arqit_py` provider through a sidecar process (see
 `python/stls-core/sidecar/`). Java is different: Arqit ships a real
 Java/Kotlin SDK (`uk.arqit.device.*` — registration, provisioning,
-peering, monitoring, common), so `ai.stls.core.providers.arqit` is
-planned to talk to Arqit directly, in-process — the first `stls-core`
-port able to do that without a sidecar.
+peering, monitoring, common), so `ai.stls.core.providers.arqit` talks
+to Arqit directly, in-process — the first `stls-core` port able to do
+that without a sidecar.
 
 ## Arqit SDK setup
 
@@ -72,7 +76,8 @@ committed to this repository** — same rule as the Python wheels in
 `python/stls-core/arqit_utility/` (gitignored entirely). `java/stls-core/arqit_sdk/`
 is gitignored for the same reason (see root `.gitignore`).
 
-To build the (not-yet-written) `providers.arqit` module locally:
+To build the full `providers.arqit` module (the SDK-calling provider,
+not just the key-store layer) locally:
 
 1. Obtain the SDK from Arqit (`QuantumCloud-SDK-Java_Kotlin-*.zip` or
    equivalent) — not from this repository.
@@ -88,9 +93,34 @@ To build the (not-yet-written) `providers.arqit` module locally:
      arqit-quantumcloud-policy/arqit-device-policy-sdk-*.jar
    ```
 3. `build.gradle.kts` already wires `arqit_sdk/**/*.jar` in as a
-   `compileOnly`/`testCompileOnly`/`testRuntimeOnly` file tree — an
-   empty/missing directory does not break the build, so nothing above
-   is required until `providers.arqit` has code that needs it.
+   `compileOnly`/`testCompileOnly` file tree, excluding the
+   registration module's jar (see below) — an empty/missing directory
+   does not break the build, `providers.arqit`'s SDK-calling files
+   (everything except `ArqitDeviceConfig`) are simply excluded from
+   compilation in that case, and `KeyProviderFactory` falls back to a
+   clear runtime error for `KEY_PROVIDER_NAME=arqit` instead of failing
+   to compile.
+
+Two gotchas discovered while wiring this up, both already handled in
+`build.gradle.kts`, worth knowing if you touch this file:
+
+- Every Arqit SDK module ships as a fat (`-all.jar`) jar that bundles
+  its own full copy of BouncyCastle — an **older** one than the
+  `bcprov-jdk18on:1.87` this project pins for its PQC provider (final
+  FIPS 203 ML-KEM). Putting the SDK jars on the **test runtime**
+  classpath lets that bundled copy shadow the real one, silently
+  breaking every PQC/handshake test with `NoSuchMethodError`/
+  `SecurityException` — not just this package's own tests. Fixed by
+  never adding `testRuntimeOnly(arqitSdkJars)`: nothing in this port's
+  test suite constructs real `uk.arqit.device.*` objects at runtime
+  (no live device to test against), so the SDK is only ever needed at
+  **compile** time here.
+- The registration module's fat jar additionally bundles its own
+  (older) `org.junit.jupiter.api.Assertions`, missing `assertInstanceOf`
+  (added in JUnit 5.8) — shadowing the real one breaks `compileTestJava`
+  module-wide. Fixed by excluding that one jar from the file tree
+  entirely: registration is out of scope for this port anyway (see the
+  package's `package-info.java`), so nothing here references it.
 
 Requires Java 17 (the SDK's own stated minimum).
 

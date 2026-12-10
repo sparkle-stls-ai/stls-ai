@@ -19,9 +19,20 @@ import java.util.Locale;
  * — a concern this factory doesn't have to carry, since Java's own
  * {@code "arqit"} provider talks to the Arqit SDK natively and in-process
  * (see ai.stls.core.providers.arqit) and needs no socket/role resolution
- * at this layer. Not yet implemented, though — see below.
+ * at this layer.
+ *
+ * "arqit" is dispatched reflectively ({@link #ARQIT_PROVIDER_CLASS}),
+ * not by a direct reference to {@code ai.stls.core.providers.arqit.KeyProviderArqit}:
+ * that package's provider classes only compile when the proprietary
+ * Arqit SDK jars are present (see {@code arqit_sdk/} and
+ * build.gradle.kts), and a direct reference here would make THIS
+ * class — and therefore the whole module's single {@code compileJava}
+ * task — fail to compile for anyone without them. Reflection keeps
+ * this class, and the rest of java/stls-core, buildable either way.
  */
 public final class KeyProviderFactory {
+
+    private static final String ARQIT_PROVIDER_CLASS = "ai.stls.core.providers.arqit.KeyProviderArqit";
 
     private KeyProviderFactory() {
     }
@@ -31,9 +42,10 @@ public final class KeyProviderFactory {
      * (case-insensitive, surrounding whitespace ignored).
      *
      * @param name "base" | "pqc" | "arqit" — "arqit" is a recognized name
-     *             (unlike any other unsupported value) but throws until
-     *             ai.stls.core.providers.arqit is actually implemented.
-     * @throws IllegalStateException   if {@code name} is "arqit" (recognized, not implemented yet).
+     *             (unlike any other unsupported value) but throws unless
+     *             the Arqit SDK jars were present at build time (see
+     *             {@link #ARQIT_PROVIDER_CLASS}'s Javadoc).
+     * @throws IllegalStateException   if {@code name} is "arqit" and the Arqit SDK isn't on the classpath.
      * @throws IllegalArgumentException if {@code name} is anything else unsupported.
      */
     public static KeyProvider getProvider(String name) {
@@ -48,10 +60,17 @@ public final class KeyProviderFactory {
         }
 
         if (normalized.equals("arqit")) {
-            throw new IllegalStateException(
-                    "KeyProviderFactory: 'arqit' is a recognized provider name but " +
-                            "ai.stls.core.providers.arqit (native Arqit SDK integration) is not " +
-                            "implemented yet in java/stls-core.");
+            try {
+                return (KeyProvider) Class.forName(ARQIT_PROVIDER_CLASS).getDeclaredConstructor().newInstance();
+            } catch (ClassNotFoundException e) {
+                throw new IllegalStateException(
+                        "KeyProviderFactory: 'arqit' is a recognized provider name, but the Arqit SDK " +
+                                "wasn't on the classpath when java/stls-core was built — place its jars in " +
+                                "arqit_sdk/ and rebuild (see README.md \"Arqit SDK setup\").", e);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(
+                        "KeyProviderFactory: failed to instantiate " + ARQIT_PROVIDER_CLASS, e);
+            }
         }
 
         throw new IllegalArgumentException(

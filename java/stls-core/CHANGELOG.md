@@ -293,6 +293,73 @@ no new release cut, same package, more of it ported.
   full scoping note — this is the only thing left to port in
   `java/stls-core`.
 
+### Added (later the same day, seventh increment)
+- `ai.stls.core.providers.arqit` — the SDK-calling Arqit provider,
+  full port of `KeyProviderClientArqitPy`/`KeyProviderServerArqitPy`/
+  `KeyProviderArqitPy`: `ArqitDeviceConfig` (this port's own minimal
+  JSON config schema — not Arqit's own `Config.java`), `ArqitKeyNotifier`
+  (the SDK's `IKeyNotifier` callback adapter — Kotlin suspend function,
+  implemented synchronously by ignoring its trailing `Continuation` and
+  returning `null`, the same pattern the SDK's own example uses),
+  `KeyProviderClientArqit` (initiator: authenticates, wires the
+  reprovisioning fallback to `ProvisioningClient`, negotiates
+  bilocation + up to 10 P2P keys in a dedicated daemon thread, joined
+  with a 30s timeout before returning), `KeyProviderServerArqit`
+  (receiver: same authentication/reprovisioning, listens for peering
+  for the life of the process, with its own owner-lock renewal
+  thread), and `KeyProviderArqit` (the `KeyProvider`, config path from
+  `options.configPath` or `ARQIT_CLIENT_CONFIG`/`ARQIT_SERVER_CONFIG` —
+  deliberately not `ARQIT_PY_*`, since this provider isn't a sidecar).
+  `ArqitProviderSupport.START_LOCK` serializes `start()` process-wide,
+  carried forward by analogy from python/stls-core's
+  `_ARQIT_PY_START_LOCK` (confirmed by direct reproduction against the
+  real cloud there) — this exact hazard is **not** independently
+  confirmed for the real Java SDK, whose `AuthenticationClient`/
+  `AuthenticationSessionManager` look more instance-oriented than
+  Python's own singleton-based reimplementation, but the lock is kept
+  as a cheap precaution regardless. Device registration is out of
+  scope (assumed already done out-of-band against the same Arqit
+  account/cluster used by `arqit_py`, exactly matching the Python
+  originals' own scope — neither of them calls `RegistrationClient`
+  either); only the "socket" transport is wired (MQTT and SSL client
+  certs are deliberate gaps, explicitly rejected rather than silently
+  ignored). `ai.stls.core.providers.KeyProviderFactory` now resolves
+  `"arqit"` **reflectively** (`Class.forName`) instead of throwing
+  "not implemented yet" — never a direct compile-time reference to
+  `ai.stls.core.providers.arqit.KeyProviderArqit`, which would force
+  the Arqit SDK jars onto the classpath for the entire module, even
+  for callers who never touch Arqit.
+- `build.gradle.kts` — `compileJava`/`compileTestJava` now exclude the
+  four SDK-dependent source files above when `arqit_sdk/` is empty, so
+  the rest of `java/stls-core` keeps building without the proprietary
+  jars (`ArqitDeviceConfig` and the whole key-store layer from the
+  previous increment have no such dependency and always compile).
+  Also fixed two classpath-shadowing hazards discovered while wiring
+  the real jars in for the first time, both root-caused and documented
+  inline: every Arqit module jar bundles its own older BouncyCastle
+  (breaks PQC/handshake tests if put on the **test runtime**
+  classpath — fixed by never adding `testRuntimeOnly(arqitSdkJars)`,
+  since nothing here needs live SDK objects at test runtime anyway),
+  and the registration module's jar additionally bundles an older
+  `junit-jupiter-api` missing `assertInstanceOf` (breaks
+  `compileTestJava` module-wide — fixed by excluding that one jar,
+  since registration is out of scope here regardless).
+- Verified: `./gradlew build` succeeds identically whether
+  `arqit_sdk/` holds the real proprietary jars or is absent (checked
+  both ways directly, not just by inspection) — 215/215 tests pass
+  either way, 0 skipped. **Not** verified: any of this increment's new
+  code against a real Arqit device/cloud session — compiled and
+  unit-tested (plus `ArqitDeviceConfig`'s own JSON-parsing coverage)
+  against the real SDK's class/method signatures only, same caveat as
+  `PostgresLoader`'s "not verified against a real PostgreSQL instance".
+
+### Not included (by design, still, seventh increment)
+- MQTT peering transport, SSL client certs for peering, device
+  registration — see `package-info.java`'s "Deliberate gaps" section.
+- Any live-cloud testing (authentication, provisioning, peering)
+  against a real Arqit device — this is now the only thing standing
+  between this provider and parity with python/stls-core's `arqit_py`.
+
 ---
 
 ## [0.1.12] — 2026-12-10

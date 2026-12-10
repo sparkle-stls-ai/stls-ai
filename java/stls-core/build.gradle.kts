@@ -28,7 +28,38 @@ repositories {
 // collection rather than an error, so the build stays green before
 // anyone has placed the jars and before providers.arqit has any code
 // that needs them.
-val arqitSdkJars = fileTree("arqit_sdk") { include("**/*.jar") }
+val arqitSdkJars = fileTree("arqit_sdk") {
+    include("**/*.jar")
+    // The registration module's fat jar bundles its own (older)
+    // org.junit.jupiter.api.Assertions, which shadows the real
+    // junit-jupiter-api on the test compile classpath and breaks every
+    // test using assertInstanceOf (added in JUnit 5.8) — not just this
+    // package's own tests. Safe to exclude outright: device
+    // registration is out of scope for this port (assumed already
+    // done out-of-band, same as python/stls-core's arqit_py provider —
+    // see ai.stls.core.providers.arqit's package-info.java), so nothing
+    // here ever references uk.arqit.device.registration.*.
+    exclude("**/arqit-quantumcloud-registration/**")
+}
+val arqitSdkPresent = !arqitSdkJars.isEmpty
+
+// Files that import uk.arqit.device.* (the real SDK's packages)
+// directly — everything else in ai.stls.core.providers.arqit (notably
+// ArqitDeviceConfig, ArqitProviderSupport, and the whole key-store
+// layer from the previous increment) has no such import and always
+// compiles. Excluded from compileJava/compileTestJava below when the
+// jars aren't present, so the rest of java/stls-core's single source
+// set — which shares one javac invocation with this package — still
+// builds for anyone without the proprietary SDK. See
+// ai.stls.core.providers.KeyProviderFactory's Javadoc for how the rest
+// of the module reaches KeyProviderArqit (also excluded here, since it
+// directly references the two below) without a compile-time reference.
+val arqitSdkDependentSources = listOf(
+    "ai/stls/core/providers/arqit/ArqitKeyNotifier.java",
+    "ai/stls/core/providers/arqit/KeyProviderClientArqit.java",
+    "ai/stls/core/providers/arqit/KeyProviderServerArqit.java",
+    "ai/stls/core/providers/arqit/KeyProviderArqit.java",
+)
 
 dependencies {
     // AES-256-GCM, HMAC-SHA256, HKDF-Expand: javax.crypto / java.security
@@ -62,7 +93,16 @@ dependencies {
 
     compileOnly(arqitSdkJars)
     testCompileOnly(arqitSdkJars)
-    testRuntimeOnly(arqitSdkJars)
+    // No testRuntimeOnly(arqitSdkJars): every Arqit SDK fat jar bundles
+    // its own (older) full copy of BouncyCastle, which shadows the
+    // pinned bcprov-jdk18on:1.87 above on the test runtime classpath
+    // and silently breaks every PQC/handshake test that needs the
+    // final-FIPS-203 ML-KEM classes (confirmed by direct reproduction:
+    // adding it back made PqcCryptoTest/HandshakePqcTest/ClientHandshakeTest
+    // fail with NoSuchMethodError/SecurityException). None of this
+    // package's tests construct real uk.arqit.device.* objects at
+    // runtime (no live device to test against — see package-info.java),
+    // so nothing here actually needs the SDK on the test JVM's classpath.
 
     testImplementation(platform("org.junit:junit-bom:5.11.0"))
     testImplementation("org.junit.jupiter:junit-jupiter")
@@ -71,6 +111,19 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+}
+
+if (!arqitSdkPresent) {
+    tasks.named<JavaCompile>("compileJava") {
+        exclude(arqitSdkDependentSources)
+    }
+    tasks.named<JavaCompile>("compileTestJava") {
+        exclude(
+            "ai/stls/core/providers/arqit/ArqitKeyNotifierTest.java",
+            "ai/stls/core/providers/arqit/KeyProviderClientArqitTest.java",
+            "ai/stls/core/providers/arqit/KeyProviderServerArqitTest.java",
+        )
+    }
 }
 
 publishing {
