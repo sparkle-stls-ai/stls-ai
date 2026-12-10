@@ -80,6 +80,11 @@ cross-language tests, not just "should be compatible"
 (`node/stls-core`, `node/stls-identity`, `node/stls-mcp`).
 `stls-a2a` is Python-only today.
 
+A Java/JVM port of `stls-core` (`java/stls-core`) is in progress —
+scaffold and crypto core only so far, see its own README for porting
+status — aimed at bringing the encrypted-channel transport to existing
+Spring Boot services (issue #94).
+
 ## Repository layout
 
 ```
@@ -93,6 +98,8 @@ stls-ai/
 │   ├── stls-core/         # TypeScript port of python/stls-core
 │   ├── stls-identity/     # TypeScript port of python/stls-identity
 │   └── stls-mcp/          # TypeScript port of python/stls-mcp
+├── java/
+│   └── stls-core/         # Java/JVM port of python/stls-core (in progress — see its README)
 └── samples/
     ├── client/             # example A2A/MCP clients (plain SDK, secure React chat client)
     ├── server/             # example agent servers across frameworks and providers
@@ -112,6 +119,7 @@ stls-ai/
 | [`stls-core`](node/stls-core) | Node.js ≥20 / TS | 0.1.12 | TypeScript port of `python/stls-core` — bit-compatible wire format, cross-language tested. |
 | [`stls-identity`](node/stls-identity) | Node.js ≥20 / TS | 0.1.10 | TypeScript port of `python/stls-identity` — same DID/VC wire format, cross-language tested. |
 | [`stls-mcp`](node/stls-mcp) | Node.js ≥20 / TS | 0.1.12 | TypeScript port of `python/stls-mcp` — same dual-endpoint design, verified against the Python server/client. |
+| [`stls-core`](java/stls-core) | Java ≥17 | 0.1.12 | **In progress** — Java/JVM port of `python/stls-core`. Crypto core and `base` provider ported and tested; session cache, handshake, auth, PQC/Arqit providers not yet ported — see its README for status. |
 
 Each package README documents its own installation, configuration, and
 internals in depth — this document stays at the level of the whole
