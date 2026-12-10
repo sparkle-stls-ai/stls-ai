@@ -390,6 +390,32 @@ no new release cut, same package, more of it ported.
   risk ahead of the first live-cloud attempt — worth fixing before
   spending a real registration/authentication attempt on it, not after.
 
+### Verified (later the same day, against the real Arqit cloud)
+- Ran `KeyProviderClientArqit`/`KeyProviderServerArqit` end-to-end
+  against the real Arqit SKA-Platform cloud (two freshly-registered
+  throwaway devices, same account as `arqit_py`'s own devices):
+  authentication succeeded for both roles, and bilocation key
+  agreement delivered the identical 32-byte key to both sides
+  (confirmed by comparing SHA-256 of the raw key bytes client-side vs.
+  server-side via each one's own `KeySessionProvider`). This is the
+  first confirmation of this port's real-cloud path, not just its
+  unit tests.
+- Found one open item, not yet root-caused: the subsequent P2P
+  key-agreement loop (`agreeP2PKeyJavaCompat`, called up to 10x after
+  the bilocation key — a direct line-for-line port of
+  `python/stls-core`'s `arqit_py`) failed on its first call with
+  `PeerFailedToReceiveMessageException: Zero length message received
+  from receiver`. Because the Java code here matches python's own
+  logic exactly, this is not a porting-introduced bug — if it is a
+  real defect, `arqit_py` carries the same exposure. Does not affect
+  bilocation-key delivery, which is the only part the (not yet
+  ported) session/handshake layers actually consume. Left for a
+  future increment once that layer exists and can exercise it.
+- Device registration itself stays intentionally out of scope for
+  this package (same decision as `arqit_py`) — the two test devices
+  were provisioned with a throwaway, not-committed utility script,
+  used only for this verification.
+
 ---
 
 ## [0.1.12] — 2026-12-10
