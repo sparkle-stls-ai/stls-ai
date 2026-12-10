@@ -9,12 +9,15 @@ module itself is framework-agnostic — no Spring/servlet dependency —
 exactly like `python/stls-core` has no FastAPI dependency and
 `node/stls-core` has no Express dependency.
 
-**Status: scaffold.** The crypto core (`ai.stls.core.crypto`) and the
-`base` key provider are ported and verified with a JUnit mirror of the
-Python/Node test suite. Everything else — session cache, handshake,
-auth, at-rest encryption, the PQC and Arqit key providers — is laid out
-as packages with a `package-info.java` pointing at the exact
-Python/Node source to port from, but not implemented yet. See
+**Status: scaffold, growing.** The crypto core (`ai.stls.core.crypto`),
+the `base` key provider, the in-memory session cache and the standard
+(non-PQC) handshake flow are ported and verified with a JUnit mirror of
+the Python/Node test suite — enough for a full, real handshake +
+encrypted round trip against the `base` provider. Everything else —
+Redis-backed sessions, the client-side HTTP handshake driver, auth,
+at-rest encryption, the PQC and Arqit key providers — is laid out as
+packages with a `package-info.java` pointing at the exact Python/Node
+source to port from, but not implemented yet. See
 [Porting status](#porting-status).
 
 ## Porting status
@@ -22,14 +25,16 @@ Python/Node source to port from, but not implemented yet. See
 | Python module | Node | Java | Status | Notes |
 |---|---|---|---|---|
 | `stls_core_constants.py` | `constants.ts` | `StlsCoreConstants.java` | ✅ | `ENV_ARQIT_PY_*` deliberately omitted — Node-sidecar-only, not applicable (see below) |
-| `stls_core_crypto.py` | `crypto.ts` | `crypto/` (`Hkdf`, `StlsEnvelope`, `StlsTransport`, `HandshakeProof`, `StlsDirection`, `DerivedKeys`) | ✅ | unit-verified against the same T01-T23 cases as `crypto.smoke.ts`; no real cross-language fixture exchange yet (unlike Node vs. Python) |
+| `stls_core_crypto.py` | `crypto.ts` | `crypto/` (`Hkdf`, `StlsEnvelope`, `StlsTransport`, `HandshakeProof`, `StlsDirection`, `DerivedKeys`) | ✅ | unit-verified against the same T01-T23 cases as `crypto.smoke.ts` (T19/T23 don't apply — `StlsDirection` is a type-safe enum); no real cross-language fixture exchange yet (unlike Node vs. Python) |
 | `providers/..._base.py` | `providers/base.ts` | `providers/base/` | ✅ | — |
 | `providers/..._pqc.py` | `providers/pqc.ts` | `providers/pqc/` | ⬜ | planned: BouncyCastle (already in `build.gradle.kts`) for X25519 + ML-KEM-768, no native library to build unlike `liboqs-python` |
 | `providers/..._arqit_py.py` | `providers/arqit-sidecar.ts` | `providers/arqit/` | ⬜ | will be **native**, not a sidecar — a Java/Kotlin Arqit SDK exists (`uk.arqit.device.*`), see [Arqit SDK setup](#arqit-sdk-setup) |
 | `providers/..._factory.py` | `providers/factory.ts` | — | ⬜ | pointless before `pqc`/`arqit` exist — nothing to dispatch to yet |
-| `stls_core_handshake.py` / `..._handshake_pqc.py` | `handshake.ts` / `handshake-pqc.ts` | `handshake/` | ⬜ | server-side `/stls/handshake`, `/stls/pqc/handshake`; the Spring `@RestController`/filter wiring for #94 belongs in a separate Spring-specific module, not here |
-| `stls_core_client_handshake.py` | `client-handshake.ts` | `handshake/` | ⬜ | client-side driver, incl. session-expiry retry |
-| `stls_core_session.py` | `session.ts` / `session-redis.ts` | `session/` | ⬜ | memory + Redis-backed |
+| `stls_core_session.py` (memory) | `session.ts` (memory) | `session/` (`SessionCache`, `InMemorySessionCache`, `SessionCacheFactory`) | ✅ | unit-verified against the M13-M16 max-age cases in `session.smoke.ts` (issue #6); `synchronized` throughout — unlike Python/Node, a Spring deployment is genuinely multi-threaded |
+| `stls_core_session.py` (redis) | `session-redis.ts` | `session/` | ⬜ | `SessionCacheFactory.build()` recognizes `SESSION_CACHE_BACKEND=redis` but throws `UnsupportedOperationException` — no Redis client dependency pulled in yet |
+| `stls_core_handshake.py` | `handshake.ts` | `handshake/` (`Handshake.performHandshake`, `Handshake.verifyHandshakeProof`) | ✅ | unit-verified against the H01-H18 cases in `handshake.smoke.ts`, incl. all six proof-tampering checks (issue #36); async via `CompletableFuture` — see the class Javadoc for how failures surface (`CompletionException`-wrapped) |
+| `stls_core_handshake_pqc.py` | `handshake-pqc.ts` | `handshake/` | ⬜ | depends on `providers.pqc`, not ported |
+| `stls_core_client_handshake.py` | `client-handshake.ts` | `handshake/` | ⬜ | client-side HTTP driver, incl. session-expiry retry — needs an HTTP client choice (unlike the rest of this package, no dependency picked yet) |
 | `stls_core_http_retry.py` | `http-retry.ts` | `httpretry/` | ⬜ | — |
 | `stls_core_atrest.py` | `atrest.ts` | `atrest/` | ⬜ | opt-in encryption at rest, issue #20 |
 | `auth/*.py` | `auth/*.ts` | `auth/` | ⬜ | API-key auth, incl. Postgres/Redis loaders |

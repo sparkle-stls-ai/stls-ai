@@ -10,6 +10,43 @@ package is the Java/JVM port.
 
 ---
 
+## [Unreleased]
+
+Continues the scaffold started for issue #94. Still version 0.1.12 —
+no new release cut, same package, more of it ported.
+
+### Added
+- `ai.stls.core.session` — `SessionCache` interface and
+  `InMemorySessionCache` (LRU + idle TTL + absolute max-age, issue #6),
+  full port of `stls_core_session.py`'s memory backend /
+  `session.ts`'s `InMemorySessionCache`. Every method is
+  `synchronized`, unlike the Python/Node originals (single-threaded
+  call patterns there; a Spring Boot deployment is genuinely
+  multi-threaded). `SessionCacheFactory.build()` reads
+  `SESSION_CACHE_BACKEND`/`STLS_SESSION_CACHE_MAX`/`SESSION_CACHE_TTL`/
+  `STLS_SESSION_TTL`/`SESSION_KEY_MAX_AGE_SECONDS`, same as Python/Node;
+  `redis` is recognized but throws `UnsupportedOperationException`
+  (not ported — no Redis client dependency pulled in yet).
+  Verified with a JUnit mirror of `session.smoke.ts`'s M13-M16
+  max-age cases.
+- `ai.stls.core.handshake` — `HandshakeRequest`/`HandshakeResponse`
+  (Jackson-annotated for the eventual `/stls/handshake`
+  `@RestController`), `HandshakeError`, and `Handshake` with
+  `performHandshake()`/`verifyHandshakeProof()` — full port of
+  `stls_core_handshake.py` / `handshake.ts`. `performHandshake()` is
+  `CompletableFuture`-based; see the class Javadoc for how a failure
+  surfaces (wrapped in `CompletionException`, unlike Python's raise /
+  Node's Promise rejection). Verified with a JUnit mirror of
+  `handshake.smoke.ts`'s H01-H18 (the full issue #36 proof-tampering
+  suite — session_id/kid/protocol/encryption/hmac/key_derivation each
+  invalidate the proof if altered).
+
+### Not included (by design, this iteration)
+- No PQC handshake variant, no client-side HTTP handshake driver, no
+  Redis-backed session cache, no auth, no encryption-at-rest.
+
+---
+
 ## [0.1.12] — 2026-12-10
 
 Initial scaffold. Part of issue #94 (java/jvm: stls-core port for

@@ -1,13 +1,13 @@
 /**
- * Not yet ported. Target: the server-side session cache (kid/session_id
- * -&gt; derived key material, TTL/eviction), in-memory and Redis-backed.
+ * Server-side session cache: {@link ai.stls.core.session.SessionCache},
+ * {@link ai.stls.core.session.InMemorySessionCache} (LRU+TTL, in-process)
+ * and {@link ai.stls.core.session.SessionCacheFactory}.
  *
- * Port from:
- * - python/stls-core/src/stls_core/stls_core_session.py (memory + Redis)
- * - node/stls-core/src/session.ts (memory) and session-redis.ts (Redis)
+ * Port of python/stls-core's stls_core_session.py (memory backend) and
+ * node/stls-core's session.ts.
  *
- * Redis-backed variant persists only {@link ai.stls.core.crypto.DerivedKeys}
- * (see issue #20), never the raw session key — same design constraint
- * as the Python/Node counterparts.
+ * Not yet ported: the Redis-backed implementation (python/stls-core's
+ * RedisSessionCache / node/stls-core's session-redis.ts) — multi-instance
+ * scale-out needs it, a single instance doesn't.
  */
 package ai.stls.core.session;

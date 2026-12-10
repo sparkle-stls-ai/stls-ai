@@ -119,7 +119,7 @@ stls-ai/
 | [`stls-core`](node/stls-core) | Node.js ≥20 / TS | 0.1.12 | TypeScript port of `python/stls-core` — bit-compatible wire format, cross-language tested. |
 | [`stls-identity`](node/stls-identity) | Node.js ≥20 / TS | 0.1.10 | TypeScript port of `python/stls-identity` — same DID/VC wire format, cross-language tested. |
 | [`stls-mcp`](node/stls-mcp) | Node.js ≥20 / TS | 0.1.12 | TypeScript port of `python/stls-mcp` — same dual-endpoint design, verified against the Python server/client. |
-| [`stls-core`](java/stls-core) | Java ≥17 | 0.1.12 | **In progress** — Java/JVM port of `python/stls-core`. Crypto core and `base` provider ported and tested; session cache, handshake, auth, PQC/Arqit providers not yet ported — see its README for status. |
+| [`stls-core`](java/stls-core) | Java ≥17 | 0.1.12 | **In progress** — Java/JVM port of `python/stls-core`. Crypto core, `base` provider, in-memory session cache and the standard handshake flow are ported and tested (a full handshake + encrypted round trip works end to end); auth, at-rest encryption, PQC/Arqit providers, Redis sessions and the client-side HTTP handshake driver are not yet ported — see its README for status. |
 
 Each package README documents its own installation, configuration, and
 internals in depth — this document stays at the level of the whole
