@@ -14,15 +14,16 @@ both the `base` and `pqc` key providers, the in-memory session cache,
 both handshake flows (standard and PQC), the HTTP retry helper, and the
 client-side HTTP handshake driver, the provider factories
 (`KeyProviderFactory`/`KeySessionProviderFactory`, dispatching `base`/
-`pqc` by name), encryption-at-rest (`AtRestCipher`) and the Redis-backed
-session cache are ported and verified with a JUnit mirror of the
-Python/Node test suite — enough for a full, real client-to-server
-handshake + encrypted round trip against either provider over real
-HTTP, no mocking, with sessions surviving a process restart via a real
-Redis. Everything else — the Arqit provider and API-key auth — is laid
-out as packages with a `package-info.java` pointing at the exact
-Python/Node source to port from, but not implemented yet. See
-[Porting status](#porting-status).
+`pqc` by name), encryption-at-rest (`AtRestCipher`), the Redis-backed
+session cache, and API-key auth (`ai.stls.core.auth`, incl. the
+Postgres/Redis loaders, revocation, and the background refresher) are
+ported and verified with a JUnit mirror of the Python/Node test suite —
+enough for a full, real client-to-server handshake + encrypted round
+trip against either provider over real HTTP, no mocking, with sessions
+surviving a process restart via a real Redis. Everything else — the
+native Arqit provider — is laid out as a package with a
+`package-info.java` pointing at the exact Python/Node source to port
+from, but not implemented yet. See [Porting status](#porting-status).
 
 ## Porting status
 
@@ -41,7 +42,7 @@ Python/Node source to port from, but not implemented yet. See
 | `stls_core_client_handshake.py` | `client-handshake.ts` | `handshake/` (`ClientHandshake.performClientHandshake`, `ClientHandshake.performPqcClientHandshake`) | ✅ | built on `java.net.http.HttpClient` (JDK 11+, no extra dependency) — no new library needed, unlike Python (httpx) or Node (global `fetch`); verified end-to-end against a real local `com.sun.net.httpserver.HttpServer` (JDK built-in), not mocked — exercises the full client/server round trip over real HTTP for both flows; `options` are small immutable records (`PerformClientHandshakeOptions`, `PerformPqcClientHandshakeOptions`) with `with*` copy methods, Java's idiom for the optional-kwargs pattern Python/Node get for free |
 | `stls_core_http_retry.py` | `http-retry.ts` | `httpretry/` (`HttpRetry.sendWithRetry`) | ✅ | same env vars (`STLS_HTTP_RETRY_ATTEMPTS`, `STLS_HTTP_RETRY_BACKOFF_SECONDS`), same transient-failure definition (thrown connection error or 502/503/504, never a 4xx or other 5xx); linear backoff via `CompletableFuture.delayedExecutor`, no blocking `Thread.sleep` |
 | `stls_core_atrest.py` | `atrest.ts` | `atrest/` (`AtRestCipher`) | ✅ | AES-256-GCM under a key derived (via `Hkdf.expand`) from a locally-held KEK + domain-separation label; opt-in via `STLS_CORE_ATREST_KEY`, issue #20; JDK-native (`javax.crypto`), no extra dependency |
-| `auth/*.py` | `auth/*.ts` | `auth/` | ⬜ | API-key auth, incl. Postgres/Redis loaders |
+| `auth/*.py` | `auth/*.ts` | `auth/` (`KeyRecord`, `ApiKeyCrypto`, `AuthConfig`, `ApiKeyLoader`/`StaticLoader`/`FileLoader`/`PostgresLoader`, `RedisKeyCache`, `BackgroundRefresher`, `ApiKeyManager`/`ApiKeyManagerGroup`) | ✅ | API-key auth with revocation, scope/endpoint checks, structured audit, and a `BackgroundRefresher` keeping a Redis cache in sync with the loader; `RedisKeyCache` issues its Redis commands sequentially rather than inside Lettuce's MULTI/EXEC (connection-scoped there, unlike node-redis's client-side-batched `multi()` — every write here was already "best-effort" on the Python/Node side too, so true atomicity was never required except for the lock release, which uses a single atomic Lua `EVAL`); `FileLoader` is **JSON only** (Python/Node's YAML support is itself only an optional dependency that falls back to JSON when absent — same fallback here, always); `PostgresLoader` is an **eager** dependency (`org.postgresql:postgresql`), unlike Python's lazy `asyncpg` import / Node's dynamic `pg` import (no reflection-free equivalent in Java) — ported faithfully from the TS/Python source but **not verified against a real PostgreSQL instance** (none available in this sandbox); verified end-to-end (incl. `ApiKeyManager.fromStatic`/`fromLoader`, revoke, expiry, scope-denial, health) against a real disposable `redis-server` process the test spawns itself, same self-contained pattern as `RedisSessionCacheTest` |
 
 Legend: ✅ ported and verified · ⬜ not ported (package exists with a `package-info.java` TODO).
 

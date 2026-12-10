@@ -172,6 +172,66 @@ no new release cut, same package, more of it ported.
 ### Not included (by design, still, fourth increment)
 - No Arqit provider, no auth.
 
+### Added (later the same day, fifth increment)
+- `ai.stls.core.auth` — full port of `stls_core_auth_models.py`/
+  `stls_core_auth_loaders.py` and `auth/models.ts`/`auth/loaders.ts`/
+  `auth/store.ts`/`auth/manager.ts`: `KeyRecord` (SHA-256 `keyId`,
+  scope/endpoint checks, cross-language ISO-8601 timestamp parsing —
+  accepts both the `"Z"` suffix this port writes and Python's
+  `"+00:00"` offset), `ApiKeyCrypto` (`hashKey`/`constantTimeEqual`/
+  `generateApiKey`), `AuthConfig` (static bearer/API-key config, kept
+  for migration), `AuditEntry`/`AuditHook`/`AuditHooks`,
+  `ValidationResult`, `AuthResult`, and `RequestLike` (the framework-
+  agnostic adapter `ApiKeyManager.validateRequest` runs against).
+- `ApiKeyLoader` implementations: `StaticLoader` (in-memory, plus
+  `fromPlaintext`/`fromAuthConfig` migration factories), `FileLoader`
+  (JSON only — Python/Node's YAML support is itself only an optional
+  dependency that falls back to JSON when absent, so this port simply
+  always takes that fallback path), and `PostgresLoader` (JDBC via a
+  new, **eager** `org.postgresql:postgresql:42.7.15` dependency, unlike
+  Python's lazy `asyncpg` import / Node's dynamic `pg` import — no
+  reflection-free equivalent in Java; own minimal
+  `BlockingQueue`-backed connection pool + a dedicated daemon
+  `ExecutorService` for the blocking JDBC calls, keeping the
+  `CompletableFuture`-based API non-blocking from the caller's side;
+  **not verified against a real PostgreSQL instance** — none available
+  in this sandbox, same caveat node/stls-core's own loader carries).
+- `ApiKeyLoaderFactory`/`CreateLoaderOptions` — dispatches
+  static/file/postgres via `AUTH_LOADER_BACKEND` or an explicit
+  `LoaderBackend`.
+- `RedisKeyCache` — full port of `auth/store.ts`'s `RedisKeyCache`,
+  same Redis key layout (`{ns}:key:{id}`, `{ns}:revoked`,
+  `{ns}:keys:index`) and distributed lock. **No MULTI/EXEC here**,
+  unlike Node's own `store.ts`: Lettuce's MULTI/EXEC is
+  connection-scoped (unsafe on a connection shared with other
+  concurrent callers), unlike node-redis's client-side-batched
+  `multi()` — every write here was already "best-effort" on the
+  Python/Node side too (errors caught and ignored), so true atomicity
+  was never required except for `releaseLock`'s compare-and-delete,
+  which uses a single atomic Lua `EVAL` instead.
+- `BackgroundRefresher` — periodic reload from the loader into the
+  Redis cache, with a per-namespace distributed lock
+  (`tryAcquireLock`/`releaseLock`); self-reschedules from inside each
+  refresh's completion callback (mirrors Node's recursive
+  `setTimeout`-after-completion), not a fixed-rate schedule.
+- `ApiKeyManager`/`ApiKeyManagerGroup` — the main validation entry
+  point (`validate`/`validateRequest`), manual key management
+  (`revoke`/`addKey`), `health()`, and the `fromStatic`/`fromLoader`/
+  `fromEnv`/`fromAuthConfig` factory methods, full port of
+  `auth/manager.ts`.
+- Verified with a JUnit mirror of `test_stls_core_auth.py`'s A01-A29
+  cases (`KeyRecord`, `ApiKeyCrypto`, `AuthConfig`, `StaticLoader`,
+  `ValidationResult`) plus the `FileLoader`, `RedisKeyCache`,
+  `ApiKeyManager`, `ApiKeyManagerGroup` and `BackgroundRefresher`
+  scenarios from node's `auth.smoke.ts` (OK/INVALID/EXPIRED/
+  SCOPE_DENIED/REVOKED end-to-end, `health()`). The Redis-backed suites
+  spawn and tear down their own disposable `redis-server` process on
+  an ephemeral port, same self-contained pattern as
+  `RedisSessionCacheTest` — `./gradlew test` needs nothing pre-running.
+
+### Not included (by design, still, fifth increment)
+- No Arqit provider — the only piece of `java/stls-core` left to port.
+
 ---
 
 ## [0.1.12] — 2026-12-10

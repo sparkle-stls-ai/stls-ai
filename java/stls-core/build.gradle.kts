@@ -47,11 +47,18 @@ dependencies {
     implementation(platform("com.fasterxml.jackson:jackson-bom:2.17.2"))
     implementation("com.fasterxml.jackson.core:jackson-databind")
 
-    // Redis-backed session cache (ai.stls.core.session.RedisSessionCache) —
-    // async, CompletableFuture-friendly client; same role as Node's
-    // "redis" npm package (a hard dependency there too, not an optional
-    // extra like Python's `[redis]`).
+    // Redis-backed session cache (ai.stls.core.session.RedisSessionCache)
+    // and the auth package's RedisKeyCache — async, CompletableFuture-
+    // friendly client; same role as Node's "redis" npm package (a hard
+    // dependency there too, not an optional extra like Python's `[redis]`).
     implementation("io.lettuce:lettuce-core:7.9.0.RELEASE")
+
+    // ai.stls.core.auth.PostgresLoader — JDBC driver, pulled in eagerly
+    // (unlike Python's lazily-imported asyncpg or Node's dynamically-
+    // imported `pg`: Java has no equivalent of "only if installed"
+    // without reflection). Only touched if PostgresLoader is actually
+    // instantiated and used.
+    implementation("org.postgresql:postgresql:42.7.15")
 
     compileOnly(arqitSdkJars)
     testCompileOnly(arqitSdkJars)

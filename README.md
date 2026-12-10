@@ -81,9 +81,9 @@ cross-language tests, not just "should be compatible"
 `stls-a2a` is Python-only today.
 
 A Java/JVM port of `stls-core` (`java/stls-core`) is in progress —
-scaffold and crypto core only so far, see its own README for porting
-status — aimed at bringing the encrypted-channel transport to existing
-Spring Boot services (issue #94).
+everything but the native Arqit provider is ported now, see its own
+README for porting status — aimed at bringing the encrypted-channel
+transport to existing Spring Boot services (issue #94).
 
 ## Repository layout
 
@@ -119,7 +119,7 @@ stls-ai/
 | [`stls-core`](node/stls-core) | Node.js ≥20 / TS | 0.1.12 | TypeScript port of `python/stls-core` — bit-compatible wire format, cross-language tested. |
 | [`stls-identity`](node/stls-identity) | Node.js ≥20 / TS | 0.1.10 | TypeScript port of `python/stls-identity` — same DID/VC wire format, cross-language tested. |
 | [`stls-mcp`](node/stls-mcp) | Node.js ≥20 / TS | 0.1.12 | TypeScript port of `python/stls-mcp` — same dual-endpoint design, verified against the Python server/client. |
-| [`stls-core`](java/stls-core) | Java ≥17 | 0.1.12 | **In progress** — Java/JVM port of `python/stls-core`. Crypto core, the `base` and `pqc` providers (BouncyCastle, ML-KEM-768 + X25519), in-memory and Redis-backed session caches, both handshake flows, the client-side HTTP handshake driver (`java.net.http.HttpClient`, no new dependency), the provider factories and at-rest encryption are ported and tested (a full client/server handshake + encrypted round trip works end to end over real HTTP, against either provider, with sessions surviving via a real Redis); the Arqit provider and API-key auth are not yet ported — see its README for status. |
+| [`stls-core`](java/stls-core) | Java ≥17 | 0.1.12 | **In progress** — Java/JVM port of `python/stls-core`. Crypto core, the `base` and `pqc` providers (BouncyCastle, ML-KEM-768 + X25519), in-memory and Redis-backed session caches, both handshake flows, the client-side HTTP handshake driver (`java.net.http.HttpClient`, no new dependency), the provider factories, at-rest encryption, and API-key auth (incl. Postgres/Redis loaders and a background refresher) are ported and tested (a full client/server handshake + encrypted round trip works end to end over real HTTP, against either provider, with sessions surviving via a real Redis); only the native Arqit provider is not yet ported — see its README for status. |
 
 Each package README documents its own installation, configuration, and
 internals in depth — this document stays at the level of the whole
