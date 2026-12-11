@@ -49,13 +49,18 @@ class _InMemoryStatusListManager:
         return index in self._revoked
 
 
-def _make_operational_credential(*, valid_until=None) -> OperationalCredential:
+def _make_operational_credential(
+    *,
+    valid_until=None,
+    issuer: str = "did:web:ga.example:agents:grantor-1",
+    subject_did: str = "did:web:ga.example:agents:requestor-1",
+) -> OperationalCredential:
     now = dt.datetime.now(dt.timezone.utc)
     return OperationalCredential(
-        id="urn:uuid:opcred-1", issuer="did:web:ga.example:agents:grantor-1",
+        id="urn:uuid:opcred-1", issuer=issuer,
         valid_from=now, valid_until=valid_until,
         credential_subject=OperationalCredentialSubject(
-            id="did:web:ga.example:agents:requestor-1", client_id="requestor-1",
+            id=subject_did, client_id="requestor-1",
             scope={"action": "demo"},
         ),
         credential_status=CredentialStatus(id="https://x/status#1", status_list_index=1, status_list_credential="https://x/status"),
@@ -358,7 +363,10 @@ async def test_load_delegation_presenter_picks_up_a_reissued_delegation_live(mon
     # Re-issued under the SAME delegation id (extended validity) —
     # written through a SEPARATE .build() call, exactly like a
     # different request/process would, no presenter rebuild.
-    reissued = _make_operational_credential(valid_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=2))
+    reissued = _make_operational_credential(
+        valid_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=2),
+        issuer=grantor_doc.id, subject_did=requestor_doc.id,
+    )
     reissued.id = operational_credential.id
     OperationalCredentialCacheFactory.build().set("requestor-1", reissued)
 

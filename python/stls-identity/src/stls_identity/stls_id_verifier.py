@@ -242,8 +242,9 @@ class Sentinel:
 
         Raises:
             CredentialVerificationError: unsigned, wrong proof purpose,
-                challenge mismatch (possible replay), unknown signer, or
-                bad signature.
+                challenge mismatch (possible replay), unknown signer,
+                bad signature, or `holder` not bound to the signer/
+                credential subject (issue #98 — see below).
 
         SECURITY: `challenge` MUST be covered by the signature, not
         checked as a separate plaintext comparison against an
@@ -292,6 +293,42 @@ class Sentinel:
             raise CredentialVerificationError(
                 "presentation signature verification failed"
             ) from exc
+
+        # Holder binding (issue #98). Everything above only proves that
+        # SOME trusted/resolvable key signed this presentation — it does
+        # not prove that key belongs to `holder`, nor that `holder` is
+        # the subject of the credential actually being presented.
+        # Credentials are signed public attestations, not secrets: without
+        # these two checks, any registered agent could attach another
+        # agent's validly-issued credential to a presentation it signs
+        # with its OWN key, and be treated as that other agent.
+        #
+        # `proof.verification_method` is a DID URL (did#fragment); the
+        # part before '#' IS the signer's own DID, per DID-core, with no
+        # extra resolver call needed.
+        signer_did = proof.verification_method.split("#", 1)[0]
+        if presentation.holder != signer_did:
+            raise CredentialVerificationError(
+                "presentation holder does not match the key that signed "
+                "it — possible identity substitution"
+            )
+
+        shape = self.unpack_presentation(presentation)
+        if len(shape) == 1:
+            (identity,) = shape
+            expected_subject = identity.credential_subject.id
+        else:
+            # Delegation: the Grantor's own NetworkAuthorityCredential is
+            # legitimately bundled with a DIFFERENT subject (the Grantor
+            # itself, proving ITS standing) — only the OperationalCredential's
+            # subject (the delegate) is who this presentation claims to be.
+            operational, _grantor_identity = shape
+            expected_subject = operational.credential_subject.id
+        if presentation.holder != expected_subject:
+            raise CredentialVerificationError(
+                "presentation holder does not match the presented "
+                "credential's subject — possible identity substitution"
+            )
 
     @staticmethod
     def unpack_presentation(

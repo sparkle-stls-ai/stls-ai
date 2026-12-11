@@ -226,6 +226,91 @@ async def test_presentation_from_unknown_holder_is_rejected():
 
 
 # ---------------------------------------------------------------------------
+# Holder/credential-subject binding — issue #98
+#
+# verify_presentation_proof() only proved that SOME trusted key signed the
+# presentation. Before this fix it never checked that the signer, the
+# declared `holder`, and the presented credential's subject all agree —
+# any registered agent could attach another agent's validly-issued
+# credential (credentials are signed public attestations, not secrets)
+# and be treated as that other agent.
+# ---------------------------------------------------------------------------
+
+async def test_presentation_holder_not_matching_signer_is_rejected():
+    """Agent B (Requestor 042) builds a presentation signed with its OWN
+    key/verification_method, but claims `holder` = Agent A (the Grantor,
+    099) and attaches A's genuinely-issued credential. Signature verifies
+    fine (B really signed with B's own key) — but holder != signer's own
+    DID, which is exactly the substitution issue #98 describes."""
+    s = await _scenario()
+    challenge = str(uuid.uuid4())
+
+    vp = build_verifiable_presentation(
+        holder_did=s.grantor_doc.id,               # claims to be the Grantor...
+        holder_signing_key=s.requestor_key,         # ...but signs as the Requestor
+        holder_verification_method_id=s.requestor_vm_id,  # ...with its OWN real vm
+        credentials=[s.grantor_identity_credential],      # ...and the Grantor's real credential
+        challenge=challenge,
+    )
+
+    with pytest.raises(CredentialVerificationError, match="does not match the key that signed"):
+        await s.sentinel.verify_presentation_proof(vp, expected_challenge=challenge)
+
+
+async def test_presentation_holder_not_matching_credential_subject_is_rejected():
+    """Same exploit, other half: B sets `holder` to its OWN DID (so it
+    matches the signer), but still attaches A's credential as the single
+    identity credential — holder matches the signer, but not the
+    credential's subject."""
+    s = await _scenario()
+    challenge = str(uuid.uuid4())
+
+    vp = build_verifiable_presentation(
+        holder_did=s.requestor_doc.id,              # consistent with the signer...
+        holder_signing_key=s.requestor_key,
+        holder_verification_method_id=s.requestor_vm_id,
+        credentials=[s.grantor_identity_credential],  # ...but this is A's credential, not B's
+        challenge=challenge,
+    )
+
+    with pytest.raises(CredentialVerificationError, match="does not match the presented credential"):
+        await s.sentinel.verify_presentation_proof(vp, expected_challenge=challenge)
+
+
+async def test_delegation_presentation_holder_must_match_operational_subject_not_grantor():
+    """The legitimate delegation shape bundles the Grantor's OWN identity
+    credential (different subject, by design) alongside the
+    OperationalCredential — the fix must bind `holder` to the
+    OperationalCredential's subject specifically, not reject the whole
+    presentation just because the Grantor's subject differs."""
+    s = await _scenario()
+    challenge = str(uuid.uuid4())
+
+    vp = build_verifiable_presentation(
+        holder_did=s.requestor_doc.id,
+        holder_signing_key=s.requestor_key,
+        holder_verification_method_id=s.requestor_vm_id,
+        credentials=[s.grantor_identity_credential, s.operational_credential],
+        challenge=challenge,
+    )
+
+    # Must NOT raise — this is the legitimate case the fix must preserve.
+    await s.sentinel.verify_presentation_proof(vp, expected_challenge=challenge)
+
+    # But a third party (e.g. the Grantor itself) can't reuse the
+    # OperationalCredential it issued by claiming to be its own holder.
+    forged = build_verifiable_presentation(
+        holder_did=s.grantor_doc.id,
+        holder_signing_key=s.grantor_key,
+        holder_verification_method_id=s.grantor_vm_id,
+        credentials=[s.grantor_identity_credential, s.operational_credential],
+        challenge=challenge,
+    )
+    with pytest.raises(CredentialVerificationError, match="does not match the presented credential"):
+        await s.sentinel.verify_presentation_proof(forged, expected_challenge=challenge)
+
+
+# ---------------------------------------------------------------------------
 # Replay protection — il challenge deve corrispondere esattamente
 # ---------------------------------------------------------------------------
 

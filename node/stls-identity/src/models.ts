@@ -242,6 +242,13 @@ export interface PresentationProof {
 export interface VerifiablePresentation {
   "@context": string[];
   type: ["VerifiablePresentation"];
+  /**
+   * DID of the agent presenting this VP — must be the same DID whose
+   * key signs `proof` below (holder binding), and for a delegated call
+   * must equal the OperationalCredential's credentialSubject.id (the
+   * Requestor) — enforced by Sentinel.verifyPresentationProof()
+   * (issue #98), not by this type.
+   */
   holder: string;
   verifiableCredential: (NetworkAuthorityCredential | OperationalCredential)[];
   proof?: PresentationProof | null;

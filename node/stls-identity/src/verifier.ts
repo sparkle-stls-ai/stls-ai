@@ -219,6 +219,9 @@ export class Sentinel {
    * Async since the holderKeyResolver fallback (unlike the
    * trustedIssuerKeys Map lookup) does I/O — same reason
    * verifySignature() is already async.
+   *
+   * Throws if `holder` isn't bound to the signer's own DID, or to the
+   * presented credential's subject (issue #98 — see below).
    */
   async verifyPresentationProof(
     presentation: VerifiablePresentation,
@@ -257,6 +260,45 @@ export class Sentinel {
     const ok = verifyProofBoundPayload(presentation, proof.proofValue, signer);
     if (!ok) {
       throw new CredentialVerificationError("presentation signature verification failed");
+    }
+
+    // Holder binding (issue #98). Everything above only proves that
+    // SOME trusted/resolvable key signed this presentation — it does
+    // not prove that key belongs to `holder`, nor that `holder` is the
+    // subject of the credential actually being presented. Credentials
+    // are signed public attestations, not secrets: without these two
+    // checks, any registered agent could attach another agent's
+    // validly-issued credential to a presentation it signs with its OWN
+    // key, and be treated as that other agent.
+    //
+    // `proof.verificationMethod` is a DID URL (did#fragment); the part
+    // before '#' IS the signer's own DID, per DID-core, with no extra
+    // resolver call needed.
+    const signerDid = proof.verificationMethod.split("#")[0];
+    if (presentation.holder !== signerDid) {
+      throw new CredentialVerificationError(
+        "presentation holder does not match the key that signed it — " +
+          "possible identity substitution",
+      );
+    }
+
+    const shape = Sentinel.unpackPresentation(presentation);
+    let expectedSubject: string;
+    if (shape.length === 1) {
+      expectedSubject = shape[0].credentialSubject.id;
+    } else {
+      // Delegation: the Grantor's own NetworkAuthorityCredential is
+      // legitimately bundled with a DIFFERENT subject (the Grantor
+      // itself, proving ITS standing) — only the OperationalCredential's
+      // subject (the delegate) is who this presentation claims to be.
+      const [operational] = shape;
+      expectedSubject = operational.credentialSubject.id;
+    }
+    if (presentation.holder !== expectedSubject) {
+      throw new CredentialVerificationError(
+        "presentation holder does not match the presented credential's " +
+          "subject — possible identity substitution",
+      );
     }
   }
 

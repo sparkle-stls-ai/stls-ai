@@ -9,6 +9,29 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.11] — 2026-12-11
+
+1:1 port of `python/stls-identity` 0.1.11 (issue #98, security).
+
+### Fixed
+
+- **`Sentinel.verifyPresentationProof()` now binds `holder` to both the
+  signer and the presented credential's subject.** Previously it only
+  proved that SOME trusted/resolvable key signed the presentation — it
+  never checked that key belonged to `holder`, nor that `holder`
+  matched the credential actually being presented. Since credentials
+  are signed public attestations, not secrets, any registered agent
+  could attach another agent's validly-issued credential to a
+  presentation signed with its own key and be treated as that other
+  agent. Two checks were added: `holder` must equal the DID derived
+  from `proof.verificationMethod` (the signer's own DID), and `holder`
+  must equal the correct credential's subject — the single identity
+  credential's subject for a plain presentation, or the
+  `OperationalCredential`'s subject specifically for a delegation
+  presentation (the Grantor's own `NetworkAuthorityCredential`,
+  bundled alongside it, legitimately has a different subject and must
+  not be checked against `holder`).
+
 ## [0.1.10] — 2026-12-07
 
 1:1 port of `python/stls-identity` 0.1.10 (issue #42 follow-up — closes
