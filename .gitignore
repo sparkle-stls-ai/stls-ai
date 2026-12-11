@@ -124,6 +124,10 @@ coverage/
 # ---- Java ----
 .gradle/
 java/stls-core/arqit_sdk/
+
+# VSCode's Java language server (redhat.java) compiles into bin/,
+# separate from Gradle's own build/ output.
+bin/
 # The wrapper jar is how ./gradlew bootstraps itself with no local Gradle
 # install — it must stay committed despite the *.jar rule above.
 !java/stls-core/gradle/wrapper/gradle-wrapper.jar

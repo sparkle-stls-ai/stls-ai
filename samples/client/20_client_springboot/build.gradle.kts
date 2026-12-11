@@ -55,7 +55,15 @@ val stripArqitSdkJars by tasks.registering {
                                 name.startsWith("META-INF/versions/9/org/apache/logging/") ||
                                 name.startsWith("META-INF/services/org.slf4j.") ||
                                 name.startsWith("META-INF/services/org.apache.logging.")
-                        if (!isSignatureFile && !isLoggingBinder) {
+                        // Also bundle a full, older org/bouncycastle/** —
+                        // stripped so the single pinned bcprov-jdk18on:1.87
+                        // (java/stls-core's own dependency) is the only
+                        // BouncyCastle on the classpath; see the server
+                        // sample's build.gradle.kts for the full story
+                        // (NoSuchMethodError in PqcCrypto's X25519 otherwise).
+                        val isBouncyCastle = name.startsWith("org/bouncycastle/") ||
+                                name.startsWith("META-INF/services/org.bouncycastle.")
+                        if (!isSignatureFile && !isLoggingBinder && !isBouncyCastle) {
                             out.putNextEntry(ZipEntry(name))
                             if (!entry.isDirectory) {
                                 zip.getInputStream(entry).copyTo(out)

@@ -50,6 +50,18 @@ repositories {
 // (META-INF/*.SF|*.RSA|*.DSA) removes the signing claim that triggers
 // that check; stripping the bundled slf4j/log4j binder classes leaves
 // Spring Boot's own Logback binding as the only one on the classpath.
+// These jars also bundle a full, older copy of org/bouncycastle/** —
+// stripped for the same reason: java/stls-core pins
+// bcprov-jdk18on:1.87 (see its own build.gradle.kts), and these jars
+// are added to runtimeOnly unconditionally for every KEY_PROVIDER_NAME
+// (see the note above on why this isn't gated), so without this,
+// PqcCrypto's X25519 keypair generation picks up a method signature
+// from the OLDER bundled copy instead of the pinned one — split
+// package, java.lang.NoSuchMethodError — even on a pqc-only run that
+// never touches Arqit. Confirmed the real Arqit SDK code itself still
+// works against the single pinned 1.87 after this (re-verified against
+// the real cloud, not just by inspection).
+//
 // Every other class — the actual proprietary Arqit SDK code this
 // exists to run — is copied through byte-for-byte, unmodified.
 //
@@ -88,7 +100,9 @@ val stripArqitSdkJars by tasks.registering {
                                 name.startsWith("META-INF/versions/9/org/apache/logging/") ||
                                 name.startsWith("META-INF/services/org.slf4j.") ||
                                 name.startsWith("META-INF/services/org.apache.logging.")
-                        if (!isSignatureFile && !isLoggingBinder) {
+                        val isBouncyCastle = name.startsWith("org/bouncycastle/") ||
+                                name.startsWith("META-INF/services/org.bouncycastle.")
+                        if (!isSignatureFile && !isLoggingBinder && !isBouncyCastle) {
                             out.putNextEntry(ZipEntry(name))
                             if (!entry.isDirectory) {
                                 zip.getInputStream(entry).copyTo(out)

@@ -88,8 +88,10 @@ directory with (a) their code-signing signature files removed and
 (b) their bundled `org/slf4j/**` and `org/apache/logging/**` classes
 removed (confirmed via `unzip -l`: each `-all.jar` bundles the **full**
 slf4j-api and log4j-core/api libraries, ~1500 entries, not just a
-binder) — those stripped runtime jars, not the raw originals, go on
-`runtimeOnly`. Two real, confirmed-the-hard-way conflicts without this:
+binder) and (c) their bundled `org/bouncycastle/**` classes removed
+(the same jars also bundle a full, older copy of BouncyCastle) — those
+stripped runtime jars, not the raw originals, go on `runtimeOnly`.
+Three real, confirmed-the-hard-way conflicts without this:
 
 1. **Signer mismatch.** The raw jars are code-signed; mixed with Spring
    Boot's own (unsigned) Logback classes under the same `org.slf4j`/
@@ -100,13 +102,28 @@ binder) — those stripped runtime jars, not the raw originals, go on
    own bundled (and, separately, incompatible) logging runtime instead
    of Spring Boot's Logback, and Spring's own startup check
    (`LogbackLoggingSystem`) refuses to proceed.
+3. **BouncyCastle version shadowing.** The jars are added to
+   `runtimeOnly` unconditionally, for every `KEY_PROVIDER_NAME` (see
+   the build script's own comment on why this isn't gated on it) — so
+   even a `pqc`-only run has them on its classpath. Their bundled,
+   older `org/bouncycastle/**` shadowed the pinned
+   `bcprov-jdk18on:1.87` (`java/stls-core`'s own dependency):
+   `PqcCrypto`'s X25519 keypair generation threw
+   `java.lang.NoSuchMethodError` on
+   `org.bouncycastle.math.ec.rfc7748.X25519.generatePublicKey`, a
+   method only present in the newer, pinned version. Stripped the same
+   way as slf4j/log4j; re-verified `arqit` has no regression against
+   the real cloud afterwards — none of the real SDK's own code needs a
+   BouncyCastle API the pinned 1.87 doesn't already have.
 
-This never surfaced in `java/stls-core`'s own `ArqitRealCloudEndToEndTest`
-because that JUnit run has no competing logging framework on its
-classpath at all — a Spring Boot app's own Logback is what exposes it.
-None of Arqit's actual SDK code lives under `org.slf4j`/`org.apache.logging`
-(those are purely vendored dependencies), so stripping those packages
-leaves the real SDK classes untouched.
+None of this ever surfaced in `java/stls-core`'s own
+`ArqitRealCloudEndToEndTest`: that JUnit run has no competing logging
+framework on its classpath (conflicts 1–2), and never exercises
+`PqcCrypto` in the same JVM run as the Arqit jars (conflict 3) — a
+Spring Boot app actually running both is what exposes all three. None
+of Arqit's actual SDK code lives under `org.slf4j`/`org.apache.logging`/
+`org.bouncycastle` (those are purely vendored dependencies), so
+stripping those packages leaves the real SDK classes untouched.
 
 A **separate**, unrelated classpath conflict — also real, also only
 visible in a Spring context — needed a second, narrower fix: the Arqit
@@ -121,8 +138,8 @@ Jackson (the only converter this sample actually uses) untouched.
 
 **Possible future improvement:** an isolated classloader scoped to the
 Arqit provider (parent-last/child-first, loading `org.slf4j`/
-`org.apache.logging`/`kotlinx.serialization` from the Arqit jars
-inside that boundary instead of the app's own) would avoid touching
+`org.apache.logging`/`org.bouncycastle`/`kotlinx.serialization` from
+the Arqit jars inside that boundary instead of the app's own) would avoid touching
 jar bytes at all and sidestep both conflicts at the source, rather
 than stripping one and patching around the other. Not done here: it
 needs careful handling of the thread-context classloader across

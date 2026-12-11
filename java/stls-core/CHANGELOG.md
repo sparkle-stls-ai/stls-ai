@@ -520,6 +520,31 @@ no new release cut, same package, more of it ported.
      converter from Spring's list, leaving Jackson (the only converter
      these samples actually use) untouched.
 
+### Fixed (Spring Boot sample, 2026-12-11)
+- A third classpath conflict surfaced by actually running the samples
+  standalone (not caught by the same-day validation above): the same
+  Arqit "-all.jar"s also bundle a full, older copy of
+  `org/bouncycastle/**`. Because the re-zipped jars are added to
+  `runtimeOnly` unconditionally for every `KEY_PROVIDER_NAME` (not
+  just `arqit` — see the build script's own comment on why this isn't
+  gated), a `pqc`-only run still had them on its classpath, and
+  `PqcCrypto.x25519GenerateKeypair` picked up a method signature from
+  the bundled older BouncyCastle instead of the pinned
+  `bcprov-jdk18on:1.87` (`java/stls-core`'s own dependency) —
+  `java.lang.NoSuchMethodError` on
+  `org.bouncycastle.math.ec.rfc7748.X25519.generatePublicKey`. Fixed
+  the same way as the slf4j/log4j conflict: `org/bouncycastle/**`
+  (and its `META-INF/services/org.bouncycastle.*` SPI entries) is now
+  also stripped before the jar is added to `runtimeOnly`. Re-verified
+  `pqc` fixed on both samples, and re-verified `arqit` has no
+  regression against the real cloud using the same already-provisioned
+  device pair — the real Arqit SDK code needs no BouncyCastle API that
+  the pinned 1.87 doesn't already provide.
+- Both samples also generated an untracked `bin/` directory (VSCode's
+  Java language server output, unrelated to Gradle's own `build/`) —
+  added a repo-wide `bin/` rule to `.gitignore` (same pattern already
+  existed, untracked, under `java/stls-core/bin/` itself).
+
 ---
 
 ## [0.1.12] — 2026-12-10
