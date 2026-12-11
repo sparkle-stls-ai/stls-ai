@@ -47,11 +47,11 @@ async def _noop_audit_hook(entry):
     pass
 
 
-def _make_credential(*, valid_until=None) -> NetworkAuthorityCredential:
+def _make_credential(*, valid_until=None, subject_did: str = "did:web:agent") -> NetworkAuthorityCredential:
     now = dt.datetime.now(dt.timezone.utc)
     return NetworkAuthorityCredential(
         id="urn:uuid:1", issuer="did:web:ga.example", valid_from=now, valid_until=valid_until,
-        credential_subject=CredentialSubject(id="did:web:agent", client_id="agent-1"),
+        credential_subject=CredentialSubject(id=subject_did, client_id="agent-1"),
         credential_status=CredentialStatus(id="https://x/status#0", status_list_index=0, status_list_credential="https://x/status"),
     )
 
@@ -127,7 +127,8 @@ async def _bootstrap_and_issue(keystore, credential_cache, *, agent_id: str, hos
     credential = await issuer.issue_identity_credential(agent_did=doc.id, client_id=agent_id, roles=[])
     credential_cache.set(agent_id, credential)
 
-    return Sentinel(trusted_issuer_keys={authority_vm_id: authority_pub, f"{doc.id}#key-1": agent_pub})
+    sentinel = Sentinel(trusted_issuer_keys={authority_vm_id: authority_pub, f"{doc.id}#key-1": agent_pub})
+    return sentinel, doc.id
 
 
 async def test_load_identity_presenter_returns_none_without_key(monkeypatch):
@@ -158,7 +159,7 @@ async def test_load_identity_presenter_full_roundtrip(monkeypatch):
     )
 
     host = "requestor.example.com"
-    sentinel = await _bootstrap_and_issue(keystore, cache, agent_id="agent-42", host=host)
+    sentinel, _ = await _bootstrap_and_issue(keystore, cache, agent_id="agent-42", host=host)
 
     presenter = load_identity_presenter("agent-42", governing_authority_host=host)
     assert presenter is not None
@@ -200,7 +201,7 @@ async def test_load_identity_presenter_picks_up_a_reissued_credential_live(monke
     # The REAL factory — no monkeypatching of IdentityCredentialCacheFactory.build
     # at all here, exactly what agent_coordinator.py/identity_manager
     # actually call in production.
-    sentinel = await _bootstrap_and_issue(
+    sentinel, agent_did = await _bootstrap_and_issue(
         keystore, IdentityCredentialCacheFactory.build(), agent_id="agent-90", host=host,
     )
 
@@ -220,7 +221,9 @@ async def test_load_identity_presenter_picks_up_a_reissued_credential_live(monke
     # identity_manager reissues this SAME agent's credential — through
     # a SEPARATE IdentityCredentialCacheFactory.build() call, exactly
     # like a different request/process would. No presenter rebuild.
-    reissued = _make_credential(valid_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1))
+    reissued = _make_credential(
+        valid_until=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1), subject_did=agent_did,
+    )
     reissued.id = "urn:uuid:reissued-90"
     IdentityCredentialCacheFactory.build().set("agent-90", reissued)
 

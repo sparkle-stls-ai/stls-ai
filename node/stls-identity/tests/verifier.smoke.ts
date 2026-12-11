@@ -241,6 +241,140 @@ const FRESH = { statusBitstringFetchTime: new Date(), isRevoked: false };
   console.log("OK: T07 verifyPresentationProof() challenge mismatch rejected");
 }
 
+// T09/T10 — holder/credential-subject binding (issue #98)
+//
+// verifyPresentationProof() only proved that SOME trusted key signed the
+// presentation. Before this fix it never checked that the signer, the
+// declared `holder`, and the presented credential's subject all agree —
+// any registered agent could attach another agent's validly-issued
+// credential (credentials are signed public attestations, not secrets)
+// and be treated as that other agent.
+{
+  const requestor = ed25519.keygen();
+  const requestorDid = "did:web:b.example.com:agents:042";
+  const requestorVmId = `${requestorDid}#key-1`;
+  // "Agent A"'s genuinely-issued credential — subject is AGENT_DID, not
+  // the requestor. Who signed the credential itself is irrelevant here:
+  // verifyPresentationProof() never touches credential signatures.
+  const agentACredential = issueCredential(ed25519.keygen().secretKey);
+
+  const sentinel = new Sentinel({
+    trustedIssuerKeys: new Map([[requestorVmId, requestor.publicKey]]),
+  });
+
+  // T09: holder claims to be A, but the presentation is signed by the
+  // requestor's own key/verificationMethod — holder != signer.
+  const impersonating = buildVerifiablePresentation({
+    holderDid: AGENT_DID,
+    holderSigningKey: requestor.secretKey,
+    holderVerificationMethodId: requestorVmId,
+    credentials: [agentACredential],
+    challenge: "chal-09",
+  });
+  await assert.rejects(
+    () => sentinel.verifyPresentationProof(impersonating, { expectedChallenge: "chal-09" }),
+    /does not match the key that signed/,
+  );
+  console.log("OK: T09 holder not matching signer is rejected");
+
+  // T10: holder is consistent with the signer (the requestor), but the
+  // attached credential's subject is still A — holder != credential subject.
+  const borrowedCredential = buildVerifiablePresentation({
+    holderDid: requestorDid,
+    holderSigningKey: requestor.secretKey,
+    holderVerificationMethodId: requestorVmId,
+    credentials: [agentACredential],
+    challenge: "chal-10",
+  });
+  await assert.rejects(
+    () => sentinel.verifyPresentationProof(borrowedCredential, { expectedChallenge: "chal-10" }),
+    /does not match the presented credential/,
+  );
+  console.log("OK: T10 holder not matching credential subject is rejected");
+}
+
+// T11 — delegation presentation: holder must bind to the OperationalCredential's
+// subject specifically, not be rejected just because the bundled Grantor
+// identity credential legitimately has a different subject (and must still
+// reject a third party, e.g. the Grantor itself, replaying the grant).
+{
+  const grantor = ed25519.keygen();
+  const grantorDid = "did:web:sofia.sparkle.example.com:agents:grantor";
+  const grantorVmId = `${grantorDid}#key-1`;
+  const delegate = ed25519.keygen();
+  const delegateDid = "did:web:b.example.com:agents:042";
+  const delegateVmId = `${delegateDid}#key-1`;
+
+  const grantorIdentity = issueCredential(grantor.secretKey, {
+    credentialSubject: {
+      id: grantorDid,
+      clientId: "agent-grantor",
+      keyStorageTier: KeyStorageTier.Tier1Software,
+      roles: ["grantor"],
+    },
+  });
+  (grantorIdentity.proof as { verificationMethod: string }).verificationMethod = grantorVmId;
+
+  const operationalWithoutProof: Omit<OperationalCredential, "proof"> = {
+    "@context": ["https://www.w3.org/ns/credentials/v2"],
+    id: "urn:uuid:33333333-0000-4000-8000-000000000003",
+    type: ["VerifiableCredential", "OperationalCredential"],
+    schemaVersion: "1.0",
+    issuer: grantorDid,
+    validFrom: new Date().toISOString(),
+    validUntil: new Date(Date.now() + 86_400_000).toISOString(),
+    credentialSubject: { id: delegateDid, clientId: "agent-042", scope: {} },
+    credentialStatus: {
+      id: "https://sofia.sparkle.example.com/identity/status-list#3",
+      type: "BitstringStatusListEntry",
+      statusPurpose: "revocation",
+      statusListIndex: 3,
+      statusListCredential: "https://sofia.sparkle.example.com/identity/status-list",
+    },
+    delegationDepth: 1,
+  };
+  const operational: OperationalCredential = {
+    ...operationalWithoutProof,
+    proof: {
+      type: "DataIntegrityProof",
+      cryptosuite: "eddsa-jcs-2022",
+      created: new Date().toISOString(),
+      verificationMethod: grantorVmId,
+      proofPurpose: "assertionMethod",
+      proofValue: signCredentialPayload(operationalWithoutProof, grantor.secretKey),
+    },
+  };
+
+  const sentinel = new Sentinel({
+    trustedIssuerKeys: new Map([
+      [grantorVmId, grantor.publicKey],
+      [delegateVmId, delegate.publicKey],
+    ]),
+  });
+
+  const legit = buildVerifiablePresentation({
+    holderDid: delegateDid,
+    holderSigningKey: delegate.secretKey,
+    holderVerificationMethodId: delegateVmId,
+    credentials: [grantorIdentity, operational],
+    challenge: "chal-11",
+  });
+  await sentinel.verifyPresentationProof(legit, { expectedChallenge: "chal-11" }); // must not throw
+
+  const forged = buildVerifiablePresentation({
+    holderDid: grantorDid,
+    holderSigningKey: grantor.secretKey,
+    holderVerificationMethodId: grantorVmId,
+    credentials: [grantorIdentity, operational],
+    challenge: "chal-11b",
+  });
+  await assert.rejects(
+    () => sentinel.verifyPresentationProof(forged, { expectedChallenge: "chal-11b" }),
+    /does not match the presented credential/,
+  );
+  console.log("OK: T11 delegation presentation binds holder to the OperationalCredential subject");
+}
+
 // T08 — unpackPresentation(): single identity credential, and operational+identity pair
 {
   const credential = issueCredential(ed25519.keygen().secretKey);

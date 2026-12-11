@@ -431,7 +431,8 @@ class VerifiablePresentation(BaseModel):
     """DID of the agent presenting this VP — must be the same DID whose
     key signs `proof` below (holder binding), and for a delegated call
     must equal the OperationalCredential's credentialSubject.id (the
-    Requestor) — checked by the verifier, not enforced by this model."""
+    Requestor) — enforced by Sentinel.verify_presentation_proof()
+    (issue #98), not by this model."""
     verifiable_credential: list[NetworkAuthorityCredential | OperationalCredential]
     proof: PresentationProof | None = None
 

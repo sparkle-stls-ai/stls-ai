@@ -2,6 +2,31 @@
 
 All relevant changes to this package, in reverse chronological order.
 
+## [0.1.11] — 2026-12-11
+
+Issue #98 (security): closes a real holder/credential-subject binding
+gap found via external static-analysis review and independently
+verified against the code before being fixed.
+
+### Fixed
+
+- **`Sentinel.verify_presentation_proof()` now binds `holder` to both
+  the signer and the presented credential's subject.** Previously it
+  only proved that SOME trusted/resolvable key signed the presentation
+  — it never checked that key belonged to `holder`, nor that `holder`
+  matched the credential actually being presented. Since credentials
+  are signed public attestations, not secrets, any registered agent
+  could attach another agent's validly-issued credential to a
+  presentation signed with its own key and be treated as that other
+  agent. Two checks were added: `holder` must equal the DID derived
+  from `proof.verification_method` (the signer's own DID), and `holder`
+  must equal the correct credential's subject — the single identity
+  credential's subject for a plain presentation, or the
+  `OperationalCredential`'s subject specifically for a delegation
+  presentation (the Grantor's own `NetworkAuthorityCredential`,
+  bundled alongside it, legitimately has a different subject and must
+  not be checked against `holder`).
+
 ## [0.1.10] — 2026-12-07
 
 Issue #42 follow-up: closes the "still-open limitation" noted at the end
