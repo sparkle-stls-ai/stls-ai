@@ -17,10 +17,24 @@ related gaps in one place:
 
 2. Unbounded growth: a session that triggers a challenge and never
    completes it used to live in the dict forever (only ever removed on
-   success). issue() now evicts the oldest pending challenge, LRU-style,
-   once STLS_IDENTITY_CHALLENGE_CACHE_MAX entries are pending — same
-   bounding strategy InMemorySessionCache already uses for sessions
-   (stls_core_session.py).
+   success). issue() AND restore_if_absent() now evict the oldest
+   pending challenge, LRU-style, before ever growing past
+   STLS_IDENTITY_CHALLENGE_CACHE_MAX entries — same bounding strategy
+   InMemorySessionCache already uses for sessions
+   (stls_core_session.py). Both insertion paths share one
+   _make_room() so the bound holds no matter which one grows the
+   cache — an earlier version only enforced it in issue(), letting
+   restore_if_absent() push the cache past the configured max (found
+   via external review, confirmed by code inspection: N pending
+   verifications in flight + N fresh challenges issued for other
+   sessions while they're pending + all N in-flight verifications then
+   erroring out could grow the cache to 2N).
+
+max_size (explicit or via STLS_IDENTITY_CHALLENGE_CACHE_MAX) must be a
+positive integer — rejected otherwise at construction, rather than
+silently misbehaving later (an earlier version let 0 reach
+_store.popitem() on an empty store, raising KeyError on the very first
+issue() call).
 
 Multi-replica sharing (Redis-backed) is a separate, bigger lift — out of
 scope here by design (see issue #105): this stays a single-process,
@@ -49,21 +63,40 @@ class PendingChallengeCache:
     """
 
     def __init__(self, max_size: Optional[int] = None) -> None:
-        self._max_size: int = max_size or int(
-            os.getenv("STLS_IDENTITY_CHALLENGE_CACHE_MAX", "4096")
-        )
+        if max_size is None:
+            raw = os.getenv("STLS_IDENTITY_CHALLENGE_CACHE_MAX", "4096")
+            try:
+                max_size = int(raw)
+            except ValueError:
+                raise ValueError(
+                    "STLS_IDENTITY_CHALLENGE_CACHE_MAX must be a "
+                    f"positive integer, got {raw!r}"
+                ) from None
+        if max_size <= 0:
+            raise ValueError(
+                "PendingChallengeCache max_size must be a positive "
+                f"integer, got {max_size!r}"
+            )
+        self._max_size: int = max_size
         self._store: "OrderedDict[str, Tuple[str, float]]" = OrderedDict()
 
-    def issue(self, session_id: str, challenge: str, minted_at: float) -> None:
-        """Mints/overwrites the pending challenge for session_id. Evicts
-        the oldest pending entry first (LRU) if already at capacity."""
-        self._store.pop(session_id, None)
-        if len(self._store) >= self._max_size:
+    def _make_room(self) -> None:
+        """Evicts the oldest pending entry(ies), LRU-style, until the
+        cache is under capacity — shared by issue() and
+        restore_if_absent() so the bound holds regardless of which one
+        grows the cache."""
+        while len(self._store) >= self._max_size:
             evicted_id, _ = self._store.popitem(last=False)
             logger.info(
                 "PendingChallengeCache: evicted oldest pending challenge "
                 "for session_id=%s (max=%d)", evicted_id, self._max_size,
             )
+
+    def issue(self, session_id: str, challenge: str, minted_at: float) -> None:
+        """Mints/overwrites the pending challenge for session_id. Evicts
+        the oldest pending entry first (LRU) if already at capacity."""
+        self._store.pop(session_id, None)
+        self._make_room()
         self._store[session_id] = (challenge, minted_at)
 
     def pop(self, session_id: str) -> Optional[Tuple[str, float]]:
@@ -78,8 +111,13 @@ class PendingChallengeCache:
         session_id since. Used when verification itself errored (a
         service outage, not a client rejection) so a transient
         identity_verifier failure doesn't force an otherwise-innocent
-        client to re-mint and re-sign a brand new challenge."""
-        self._store.setdefault(session_id, entry)
+        client to re-mint and re-sign a brand new challenge. Still
+        bound-respecting: may evict a DIFFERENT, older entry to make
+        room for this restore."""
+        if session_id in self._store:
+            return
+        self._make_room()
+        self._store[session_id] = entry
 
     def __len__(self) -> int:
         return len(self._store)

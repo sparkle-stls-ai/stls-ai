@@ -72,6 +72,47 @@ function main(): void {
     console.log("OK: 6 issue() evicts the oldest entry once at capacity");
   }
 
+  // 7 — restoreIfAbsent() ALSO respects the bound
+  {
+    const cache = new PendingChallengeCache(2);
+    cache.issue("sid-1", "chal-1", 1);
+    const sid1Entry = cache.pop("sid-1")!;
+    cache.issue("sid-2", "chal-2", 2);
+    cache.issue("sid-3", "chal-3", 3);
+    assert.equal(cache.size, 2); // sid-2, sid-3
+
+    // A verifier error for the long-gone sid-1 tries to restore it —
+    // must evict something (the oldest, sid-2) rather than grow to 3.
+    cache.restoreIfAbsent("sid-1", sid1Entry);
+    assert.equal(cache.size, 2);
+    assert.equal(cache.pop("sid-2"), undefined); // evicted to make room
+    assert.deepEqual(cache.pop("sid-1"), { challenge: "chal-1", mintedAt: 1 });
+    assert.deepEqual(cache.pop("sid-3"), { challenge: "chal-3", mintedAt: 3 });
+    console.log("OK: 7 restoreIfAbsent() also respects the bound");
+  }
+
+  // 8 — maxSize must be a positive integer
+  {
+    assert.throws(() => new PendingChallengeCache(0));
+    assert.throws(() => new PendingChallengeCache(-1));
+    console.log("OK: 8a explicit maxSize 0/-1 rejected at construction");
+
+    const prevEnv = process.env.STLS_IDENTITY_CHALLENGE_CACHE_MAX;
+    try {
+      process.env.STLS_IDENTITY_CHALLENGE_CACHE_MAX = "0";
+      assert.throws(() => new PendingChallengeCache());
+      process.env.STLS_IDENTITY_CHALLENGE_CACHE_MAX = "not-a-number";
+      assert.throws(() => new PendingChallengeCache());
+      console.log("OK: 8b invalid/non-numeric env value rejected at construction");
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.STLS_IDENTITY_CHALLENGE_CACHE_MAX;
+      } else {
+        process.env.STLS_IDENTITY_CHALLENGE_CACHE_MAX = prevEnv;
+      }
+    }
+  }
+
   console.log("\nAll identity-challenge-cache.smoke.ts checks passed.");
 }
 

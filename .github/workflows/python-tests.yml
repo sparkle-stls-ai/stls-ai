@@ -10,6 +10,18 @@ name: Python package tests
 # stls-core-node-interop.yml / stls-mcp-node-interop.yml), never their
 # own full suite.
 #
+# Issue #103 follow-up: every dependent package pins a `stls_core>=X.Y.Z`
+# floor and relies on `[tool.uv.sources]` to resolve it locally under
+# `uv` — but `pip install -e` here ignores that uv-only override and
+# resolves `stls_core` from PyPI like any other dependency. If the
+# floor was just raised in the SAME change as this workflow run (e.g.
+# a new stls_core feature a dependent package now imports), PyPI won't
+# have that version yet, and plain `pip install -e ".[extras]"` fails
+# outright. The "Install local stls_core first" step below installs
+# the monorepo's own python/stls-core in editable mode before a
+# dependent's own install step runs, so pip already considers the
+# floor satisfied and never needs to ask PyPI for it.
+#
 # Scoped, like publish-python.yml's gate (#56), to fast, no-external-
 # infra tests only — a handful of stls-identity tests need a real
 # Postgres/Redis (test_bridge.py, test_keystore_redis.py,
@@ -75,6 +87,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Install local stls_core first (monorepo — avoids depending on a floor not yet on PyPI)
+        if: matrix.dir != 'python/stls-core'
+        run: pip install -e python/stls-core
 
       - name: Install dev dependencies
         working-directory: ${{ matrix.dir }}

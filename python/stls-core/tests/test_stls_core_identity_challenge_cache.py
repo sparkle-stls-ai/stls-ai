@@ -17,9 +17,21 @@ Covers:
      issued for the same session_id in the meantime.
   6. issue() evicts the oldest pending entry (LRU) once max_size is
      reached, bounding the cache's growth.
+  7. restore_if_absent() ALSO respects the bound — evicting a
+     different, older entry if needed rather than growing past
+     max_size (regression: an earlier version only enforced the bound
+     in issue(), so a burst of restores after verifier errors could
+     push the cache to 2x its configured max).
+  8. max_size must be a positive integer — rejected (ValueError) at
+     construction otherwise, both when passed explicitly and when
+     read from STLS_IDENTITY_CHALLENGE_CACHE_MAX (regression: max_size
+     0 used to reach an empty-dict popitem() and raise KeyError on the
+     very first issue() call instead of failing fast at construction).
 """
 
 from __future__ import annotations
+
+import pytest
 
 from stls_core import PendingChallengeCache
 
@@ -77,3 +89,44 @@ def test_issue_evicts_oldest_once_at_capacity():
     assert cache.pop("sid-1") is None
     assert cache.pop("sid-2") == ("chal-2", 2.0)
     assert cache.pop("sid-3") == ("chal-3", 3.0)
+
+
+def test_restore_if_absent_respects_the_bound():
+    cache = PendingChallengeCache(max_size=2)
+    cache.issue("sid-1", "chal-1", 1.0)
+    sid1_entry = cache.pop("sid-1")
+    cache.issue("sid-2", "chal-2", 2.0)
+    # At capacity (sid-2 only, but max_size=2 means "room for 1 more"
+    # would already trigger eviction — tighten by filling it exactly).
+    cache.issue("sid-3", "chal-3", 3.0)
+    assert len(cache) == 2  # sid-2, sid-3
+
+    # A verifier error for the long-gone sid-1 tries to restore it —
+    # must evict something (the oldest, sid-2) rather than grow to 3.
+    cache.restore_if_absent("sid-1", sid1_entry)
+    assert len(cache) == 2
+    assert cache.pop("sid-2") is None  # evicted to make room
+    assert cache.pop("sid-1") == ("chal-1", 1.0)
+    assert cache.pop("sid-3") == ("chal-3", 3.0)
+
+
+def test_max_size_zero_rejected_at_construction():
+    with pytest.raises(ValueError):
+        PendingChallengeCache(max_size=0)
+
+
+def test_max_size_negative_rejected_at_construction():
+    with pytest.raises(ValueError):
+        PendingChallengeCache(max_size=-1)
+
+
+def test_max_size_from_invalid_env_rejected_at_construction(monkeypatch):
+    monkeypatch.setenv("STLS_IDENTITY_CHALLENGE_CACHE_MAX", "0")
+    with pytest.raises(ValueError):
+        PendingChallengeCache()
+
+
+def test_max_size_from_non_numeric_env_rejected_at_construction(monkeypatch):
+    monkeypatch.setenv("STLS_IDENTITY_CHALLENGE_CACHE_MAX", "not-a-number")
+    with pytest.raises(ValueError):
+        PendingChallengeCache()

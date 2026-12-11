@@ -24,6 +24,18 @@ Mirrors [`python/stls-core` 0.1.13](../../python/stls-core/CHANGELOG.md).
   `STLS_IDENTITY_CHALLENGE_CACHE_MAX`, default 4096, pending entries
   are reached).
 
+### Fixed (same day, found via external review of the above)
+- `PendingChallengeCache.restoreIfAbsent()` didn't enforce the bound:
+  only `issue()` evicted to stay under `maxSize`, so a burst of
+  verifier-service errors restoring already-popped entries could push
+  the cache to roughly double its configured maximum. Both insertion
+  paths now share one `makeRoom()`, so the bound holds no matter
+  which one grows the cache.
+- `maxSize` (explicit or via `STLS_IDENTITY_CHALLENGE_CACHE_MAX`) is
+  now validated at construction — throws instead of misbehaving later
+  (a non-numeric env value used to become `NaN`, which compares false
+  to `>=` forever, silently disabling the bound entirely).
+
 ---
 
 ## [0.1.12] — 2026-12-02

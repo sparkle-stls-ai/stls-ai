@@ -31,6 +31,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Multi-replica sharing (Redis-backed) stays out of scope — tracked
   separately as issue #105.
 
+### Fixed (same day, found via external review of the above)
+- `PendingChallengeCache.restore_if_absent()` didn't enforce the
+  bound: only `issue()` evicted to stay under `max_size`, so a burst
+  of verifier-service errors restoring already-popped entries could
+  push the cache to roughly double its configured maximum. Both
+  insertion paths now share one `_make_room()`, so the bound holds no
+  matter which one grows the cache.
+- `max_size` (explicit or via `STLS_IDENTITY_CHALLENGE_CACHE_MAX`) is
+  now validated at construction — rejects non-positive and
+  non-integer values with `ValueError` instead of misbehaving later
+  (`max_size=0` used to reach `OrderedDict.popitem()` on an empty
+  store and raise `KeyError` on the very first `issue()` call).
+
 ---
 
 ## [0.1.12] — 2026-12-02
