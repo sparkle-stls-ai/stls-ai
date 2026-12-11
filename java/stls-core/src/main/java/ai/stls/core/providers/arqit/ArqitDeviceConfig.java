@@ -40,11 +40,18 @@ public final class ArqitDeviceConfig {
     public String deviceMetadataFilepath;
     public String devicePolicyFilepath;
     public String region;
-    public String authenticationApiUrl;
-    public String userAuthenticationApiUrl;
-    public String provisioningApiUrl;
-    public String policyApiUrl;
-    public String dsccApiOverrideUrl;
+    /**
+     * Bare domain (no scheme, no per-service subdomain — e.g.
+     * {@code "ska.quantum.cloud"}), shared by Authentication/
+     * Provisioning/Policy/Peering since Arqit SDK 26.06. Replaces the
+     * five separate per-service URL fields this config had before
+     * that SDK version (each service's subdomain and scheme are now
+     * resolved internally from this plus {@link #useTls}) — see the
+     * official example's {@code Config.DOMAIN_NAME} /
+     * {@code MainProcessor.domainName}.
+     */
+    public String domainName;
+    public boolean useTls = true;
     /**
      * Unused by the SERVER role in practice (a receiver doesn't dial
      * out), but a previously-verified-working real-cloud Java
@@ -68,6 +75,8 @@ public final class ArqitDeviceConfig {
     public String hashFunction = "SHA-256";
     public String[] supportedHashFunctions = {"SHA-256", "SHA-512"};
     public long httpRequestTimeoutMs = 30_000L;
+    /** New in SDK 26.06 — separate connect timeout alongside the request one, all four config classes now take both. */
+    public long httpConnectionTimeoutMs = 10_000L;
     public long expiryTimeToleranceMs = 60_000L;
     /**
      * ECDH curve for bilocation key agreement: "NoECDH" | "P256" | "P384" | "P521".

@@ -10,10 +10,14 @@ package is the Java/JVM port.
 
 ---
 
-## [Unreleased]
+## [0.1.14] — 2026-12-11
 
-Continues the scaffold started for issue #94. Still version 0.1.12 —
-no new release cut, same package, more of it ported.
+Continues the scaffold started for issue #94 (all increments below were
+written while this was still an `[Unreleased]` section on version
+0.1.12). Cut as 0.1.14 — not 0.1.13, which was never reached by this
+package — to realign with the version `python/stls-core`/`node/stls-core`
+moved to the same day via issue #109's Arqit SDK v26.06 sync (see the
+final increment below, which is that same sync's Java half).
 
 ### Added
 - `ai.stls.core.session` — `SessionCache` interface and
@@ -559,6 +563,73 @@ no new release cut, same package, more of it ported.
   code change in this package for #103; noted here only so the
   eventual #96 port builds the challenge cache atomic-pop-first from
   day one instead of reintroducing the race Python/Node already fixed.
+
+### Changed (ninth increment — Arqit SDK v26.06 sync, issue #109)
+- `arqit_sdk/` jars bumped to SDK v26.06: `arqit-quantumcloud-common`
+  28.0.0, `-monitoring` 8.6.0, `-mqtt-common` 11.1.0, `-peering` 23.1.0,
+  `-policy` 10.1.0, `-provisioning` 18.0.0, `-registration` 18.2.0 —
+  all now **thin** jars (the SDK stopped shipping shaded `-all.jar`s),
+  with their full transitive dependency set vendored alongside in a new
+  `arqit_sdk/_shared-deps/` (122 jars: grpc/kotlin/kotlinx/ktor/
+  jackson/micronaut/netty/log4j/okhttp/liboqs-java and the SDK's own
+  split contract/crypto/domain jars). The old per-module `-all.jar`s are
+  kept, not deleted, under `arqit_sdk/26.01/` for rollback. (All of
+  `arqit_sdk/` stays gitignored, same as always — nothing proprietary in
+  this commit.)
+- `ArqitDeviceConfig`/`KeyProviderClientArqit`/`KeyProviderServerArqit` —
+  a real, SDK-side breaking change, confirmed against the official
+  `cli-app-java` v26.06 example rather than guessed: `AuthenticationClientConfig`/
+  `ProvisioningClientConfig`/`PolicyClientConfig`/`PeeringClientConfig`
+  replaced their five separate per-service URL fields
+  (`authenticationApiUrl`/`userAuthenticationApiUrl`/`provisioningApiUrl`/
+  `policyApiUrl`/`dsccApiOverrideUrl`) with one shared bare `domainName`
+  (e.g. `"ska.quantum.cloud"`) plus a `useTls` flag — each service's own
+  subdomain/scheme is now derived internally by the SDK. All four config
+  classes also gained a new `httpConnectionTimeoutMs`, alongside the
+  existing `httpRequestTimeoutMs`. `PeeringClientConfig` additionally
+  grew five new trailing constructor parameters for MQTT inflight limits
+  and inbound rate-limiting; this provider passes the same literal
+  defaults the official example does (`mqttMaxInflightMessages=30`) and
+  disables rate-limiting (`rateLimiterEnabled=false`), preserving this
+  provider's pre-26.06 behavior rather than opting into the new limits
+  blind. `ArqitDeviceConfig`'s own JSON schema changed to match
+  (`domainName`/`useTls` replacing the five URL fields;
+  `ArqitDeviceConfigTest` and the two real test-device configs under
+  `arqit_sdk/test-devices/` updated accordingly).
+- `SocketInitiatorClient.agreeBilocationKeyJavaCompat`/
+  `agreeP2PKeyJavaCompat` both gained a new trailing `MLKEM` parameter
+  (a plain two-value Kotlin enum, `NoKEM`/`ML_KEM_1024` — no new crypto
+  dependency). Both call sites now pass `MLKEM.NoKEM`, preserving this
+  provider's existing classical-only bilocation/P2P key agreement;
+  wiring the SDK's own hybrid-PQC bilocation is deliberately left for a
+  future increment, not silently opted into here.
+- New runtime-only requirement, found only by actually running
+  `ArqitRealCloudEndToEndTest` against the real cloud (invisible at
+  compile time): SDK v26.06's internal HTTPS client
+  (`BCSSLContextProvider`, used by every real device-auth/provisioning/
+  policy call) now requires FIPS BouncyCastle
+  (`org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider`) to be
+  present at runtime, which the SDK does not bundle itself. Vendored the
+  four FIPS jars (`bc-fips`/`bcpqc-fips`/`bctls-fips`/`bcutil-fips`) into
+  a new, separate `arqit_sdk/_fips-deps/`, wired into `testRuntimeOnly`
+  **only** under the pre-existing `ARQIT_CLIENT_CONFIG`/
+  `ARQIT_SERVER_CONFIG` gate that already isolates
+  `ArqitRealCloudEndToEndTest` — never added to `compileOnly`/
+  `testCompileOnly`/the default test runtime. Deliberately kept apart
+  from this package's own pinned `bcprov-jdk18on:1.87` (used by
+  `providers.pqc`): FIPS and non-FIPS BouncyCastle share the same
+  `org.bouncycastle.jcajce.provider.*` package namespace and are not
+  meant to coexist on one classpath — exactly why this real-cloud test
+  already had to run in isolation, now for a second, unrelated reason.
+- Verified: a fresh (`--rerun`, not cache-served) `./gradlew test`
+  confirms this change has no effect on the default suite —
+  `PqcCryptoTest` 8/8, `ClientHandshakeTest` 5/5, `HandshakePqcTest`
+  8/8, `HandshakeTest` 13/13, all 0 failures/errors, `_fips-deps` absent
+  from that classpath as intended. `ArqitRealCloudEndToEndTest`, run in
+  isolation with the FIPS jars present, passed against the real Arqit
+  cloud (1 test, 5.1s) — a genuine real P2P session-key agreement
+  through the fully-updated v26.06 integration, not just a compile-time
+  signature match.
 
 ---
 

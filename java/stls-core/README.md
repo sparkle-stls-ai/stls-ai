@@ -99,9 +99,13 @@ is gitignored for the same reason (see root `.gitignore`).
 To build the full `providers.arqit` module (the SDK-calling provider,
 not just the key-store layer) locally:
 
-1. Obtain the SDK from Arqit (`QuantumCloud-SDK-Java_Kotlin-*.zip` or
-   equivalent) — not from this repository.
-2. Place its module jars under `java/stls-core/arqit_sdk/`, e.g.:
+1. Obtain the SDK from Arqit (currently v26.06) — not from this
+   repository. As of v26.06, Arqit no longer ships one shaded
+   (`-all.jar`) jar per module; resolve the full dependency tree
+   (e.g. via the SDK's own Maven coordinates against Arqit's private
+   repository) into a flat jar folder instead.
+2. Lay the resolved jars out under `java/stls-core/arqit_sdk/` as
+   three groups:
    ```
    java/stls-core/arqit_sdk/
      arqit-quantumcloud-common/arqit-device-common-sdk-*.jar
@@ -111,8 +115,24 @@ not just the key-store layer) locally:
      arqit-quantumcloud-mqtt-common/arqit-device-mqtt-common-sdk-*.jar
      arqit-quantumcloud-monitoring/arqit-device-monitoring-sdk-*.jar
      arqit-quantumcloud-policy/arqit-device-policy-sdk-*.jar
+     _shared-deps/               # everything else resolved (grpc, kotlin,
+                                  # kotlinx, ktor, jackson, micronaut, netty,
+                                  # log4j, okhttp, liboqs-java, the SDK's own
+                                  # split contract/crypto/domain jars, ...)
+     _fips-deps/                 # bc-fips, bcpqc-fips, bctls-fips, bcutil-fips
+                                  # — see the runtime gotcha below; kept apart
+                                  # from _shared-deps on purpose
    ```
-3. `build.gradle.kts` already wires `arqit_sdk/**/*.jar` in as a
+   The one-jar-per-module layout above is only the SDK's own 7
+   modules; everything the SDK's `pom`/Gradle metadata pulls in
+   transitively goes in `_shared-deps/`, and the 4 FIPS BouncyCastle
+   jars go in their own `_fips-deps/` — never mixed into
+   `_shared-deps/` (see below for why). Keeping a previous SDK
+   version's jars around under e.g. `arqit_sdk/26.01/` for rollback is
+   fine; `build.gradle.kts` excludes any `26.*/` subfolder from its
+   file trees.
+3. `build.gradle.kts` already wires `arqit_sdk/**/*.jar` (minus
+   `_fips-deps/` and any `26.*/` archive folder) in as a
    `compileOnly`/`testCompileOnly` file tree, excluding the
    registration module's jar (see below) — an empty/missing directory
    does not break the build, `providers.arqit`'s SDK-calling files
@@ -121,26 +141,44 @@ not just the key-store layer) locally:
    clear runtime error for `KEY_PROVIDER_NAME=arqit` instead of failing
    to compile.
 
-Two gotchas discovered while wiring this up, both already handled in
+Gotchas discovered while wiring this up, all already handled in
 `build.gradle.kts`, worth knowing if you touch this file:
 
-- Every Arqit SDK module ships as a fat (`-all.jar`) jar that bundles
-  its own full copy of BouncyCastle — an **older** one than the
-  `bcprov-jdk18on:1.87` this project pins for its PQC provider (final
-  FIPS 203 ML-KEM). Putting the SDK jars on the **test runtime**
-  classpath lets that bundled copy shadow the real one, silently
-  breaking every PQC/handshake test with `NoSuchMethodError`/
-  `SecurityException` — not just this package's own tests. Fixed by
-  never adding `testRuntimeOnly(arqitSdkJars)`: nothing in this port's
-  test suite constructs real `uk.arqit.device.*` objects at runtime
-  (no live device to test against), so the SDK is only ever needed at
-  **compile** time here.
-- The registration module's fat jar additionally bundles its own
-  (older) `org.junit.jupiter.api.Assertions`, missing `assertInstanceOf`
+- (SDK ≤ 26.01 only, kept for history) every module used to ship as a
+  fat (`-all.jar`) jar bundling its own full copy of BouncyCastle — an
+  **older** one than the `bcprov-jdk18on:1.87` this project pins for
+  its PQC provider (final FIPS 203 ML-KEM). Putting those jars on the
+  **test runtime** classpath let that bundled copy shadow the real
+  one, silently breaking every PQC/handshake test with
+  `NoSuchMethodError`/`SecurityException` — not just this package's
+  own tests. As of v26.06's thin jars this specific shadowing risk is
+  gone, but the underlying rule stays: nothing in this port's own test
+  suite constructs real `uk.arqit.device.*` objects at runtime (no
+  live device to test against), so the SDK is only ever added to
+  `testRuntimeOnly` for the one real-cloud test below, never for the
+  rest of the suite.
+- The registration module's jar bundles its own (older)
+  `org.junit.jupiter.api.Assertions`, missing `assertInstanceOf`
   (added in JUnit 5.8) — shadowing the real one breaks `compileTestJava`
   module-wide. Fixed by excluding that one jar from the file tree
   entirely: registration is out of scope for this port anyway (see the
   package's `package-info.java`), so nothing here references it.
+- **(New in v26.06)** the SDK's internal HTTPS client
+  (`BCSSLContextProvider`, used by every real device-auth/
+  provisioning/policy call) now requires FIPS BouncyCastle
+  (`org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider`) to be
+  present **at runtime** — a `NoClassDefFoundError` otherwise, only
+  surfacing when a real device call is actually made (invisible at
+  compile time, invisible in the default `./gradlew test` run). The 4
+  FIPS jars (`bc-fips`/`bcpqc-fips`/`bctls-fips`/`bcutil-fips`) go in
+  their own `arqit_sdk/_fips-deps/`, wired into `testRuntimeOnly`
+  **only** under the same env-var gate that already isolates
+  `ArqitRealCloudEndToEndTest` to run alone — FIPS and non-FIPS
+  BouncyCastle share the same `org.bouncycastle.jcajce.provider.*`
+  package namespace as this project's own pinned `bcprov-jdk18on:1.87`
+  and are not meant to coexist on one classpath, which is exactly why
+  that test already had to run in isolation for the earlier shadowing
+  reason above.
 
 Requires Java 17 (the SDK's own stated minimum).
 
