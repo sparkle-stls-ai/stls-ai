@@ -108,13 +108,15 @@ public final class KeyProviderServerArqit implements KeyProviderServer {
             FileSystemDevicePolicyStore policyStore =
                     new FileSystemDevicePolicyStore(config.devicePolicyFilepath);
             PolicyClient policyClient = new PolicyClient(
-                    new PolicyClientConfig(metadataStore, policyStore, config.policyApiUrl, config.httpRequestTimeoutMs));
+                    new PolicyClientConfig(metadataStore, policyStore, config.domainName, config.useTls,
+                            config.httpRequestTimeoutMs, config.httpConnectionTimeoutMs));
 
             AuthenticationClientConfig authConfig = new AuthenticationClientConfig(
-                    metadataStore, config.authenticationApiUrl, config.userAuthenticationApiUrl,
-                    config.httpRequestTimeoutMs, config.expiryTimeToleranceMs);
+                    metadataStore, config.domainName, config.useTls,
+                    config.httpRequestTimeoutMs, config.httpConnectionTimeoutMs, config.expiryTimeToleranceMs);
             ProvisioningClient provisioningClient = new ProvisioningClient(
-                    new ProvisioningClientConfig(metadataStore, config.provisioningApiUrl, config.httpRequestTimeoutMs));
+                    new ProvisioningClientConfig(metadataStore, config.domainName, config.useTls,
+                            config.httpRequestTimeoutMs, config.httpConnectionTimeoutMs));
             Function1<AuthenticationSession, Unit> reprovisionHandler = authSession -> {
                 provisioningClient.transitionProvisioningStateJavaCompat(authSession).join();
                 return Unit.INSTANCE;
@@ -134,13 +136,18 @@ public final class KeyProviderServerArqit implements KeyProviderServer {
             // values here (rather than a literal null/0) mirrors that
             // and avoids relying on unconfirmed null-handling in the
             // real SDK. See KeyProviderClientArqit's own PeeringClientConfig
-            // call for the 17/19/20 non-null rationale.
+            // call for the trailing-arguments rationale (domainName/useTls,
+            // httpConnectionTimeoutMs, and inbound rate-limiting — left
+            // disabled here too, same reasoning: no rate limiting existed
+            // before SDK 26.06, so this preserves prior behavior rather
+            // than silently turning it on).
             PeeringClientConfig peeringConfig = new PeeringClientConfig(
                     config.socketReceiverIpAddress, config.socketReceiverPort, config.socketListeningPort,
-                    config.region, metadataStore, config.dsccApiOverrideUrl, config.hashFunction,
+                    config.region, metadataStore, config.domainName, config.useTls, config.hashFunction,
                     config.supportedHashFunctions, config.socketTimeoutMs,
                     null, null, null, null, null, null, null,
-                    true, config.httpRequestTimeoutMs, false, "", null);
+                    true, config.httpRequestTimeoutMs, config.httpConnectionTimeoutMs, false, "", null,
+                    null, 30, false, null, null);
             SocketReceiverClient server = new SocketReceiverClient(peeringConfig, policyClient);
             sdkReceiver = server;
             LOG.log(Level.INFO, "[KeyProviderServerArqit] listening on port {0}", config.socketListeningPort);

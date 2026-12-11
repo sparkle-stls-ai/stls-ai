@@ -14,6 +14,7 @@ import uk.arqit.device.common.datatypes.Curve;
 import uk.arqit.device.common.metadatastore.FileSystemDeviceMetadataStore;
 import uk.arqit.device.peering.TypedKey;
 import uk.arqit.device.peering.clients.PeeringClientConfig;
+import uk.arqit.device.peering.clients.common.MLKEM;
 import uk.arqit.device.peering.clients.sockets.SocketInitiatorClient;
 import uk.arqit.device.provisioning.client.ProvisioningClient;
 import uk.arqit.device.provisioning.client.ProvisioningClientConfig;
@@ -104,11 +105,12 @@ public final class KeyProviderClientArqit implements KeyProviderClient {
                         new FileSystemDeviceMetadataStore(config.deviceMetadataFilepath);
 
                 AuthenticationClientConfig authConfig = new AuthenticationClientConfig(
-                        metadataStore, config.authenticationApiUrl, config.userAuthenticationApiUrl,
-                        config.httpRequestTimeoutMs, config.expiryTimeToleranceMs);
+                        metadataStore, config.domainName, config.useTls,
+                        config.httpRequestTimeoutMs, config.httpConnectionTimeoutMs, config.expiryTimeToleranceMs);
 
                 ProvisioningClient provisioningClient = new ProvisioningClient(
-                        new ProvisioningClientConfig(metadataStore, config.provisioningApiUrl, config.httpRequestTimeoutMs));
+                        new ProvisioningClientConfig(metadataStore, config.domainName, config.useTls,
+                                config.httpRequestTimeoutMs, config.httpConnectionTimeoutMs));
 
                 // reprovision_handler: AuthenticationSessionManager.authenticateDeviceJavaCompat()
                 // falls back to this when the device is still at the bootstrap
@@ -126,20 +128,24 @@ public final class KeyProviderClientArqit implements KeyProviderClient {
 
                 ArqitKeyNotifier notifier = new ArqitKeyNotifier(keyStore, null);
 
-                // MQTT fields (10-16) stay null — this port only wires the
-                // "socket" transport. Positions 17/19/20 are NOT left null,
-                // though: a previously-verified-working real-cloud Java
-                // integration passes explicit non-null values there even
-                // for plain socket peering (true/false/""), which this
-                // mirrors defensively — the real SDK's Kotlin signature may
-                // not treat those three as nullable despite the Java-visible
-                // boxed/reference types.
+                // MQTT fields (11-17) stay null — this port only wires the
+                // "socket" transport. The remaining non-null trailing
+                // positions mirror a previously-verified-working real-cloud
+                // Java integration (true/httpConnectionTimeoutMs/false/""/
+                // null for mqttMaxInflightMessages/30/rate-limiter disabled)
+                // — SDK 26.06 added domainName+useTls (replacing the old
+                // per-service URL fields), httpConnectionTimeoutMs, and
+                // inbound rate-limiting (left disabled here: this is the
+                // CLIENT/initiator role, and rate-limiting governs inbound
+                // connections, a receiver-side concern — see
+                // KeyProviderServerArqit for the receiver side).
                 PeeringClientConfig peeringConfig = new PeeringClientConfig(
                         config.socketReceiverIpAddress, config.socketReceiverPort, config.socketListeningPort,
-                        config.region, metadataStore, config.dsccApiOverrideUrl, config.hashFunction,
+                        config.region, metadataStore, config.domainName, config.useTls, config.hashFunction,
                         config.supportedHashFunctions, config.socketTimeoutMs,
                         null, null, null, null, null, null, null,
-                        true, config.httpRequestTimeoutMs, false, "", null);
+                        true, config.httpRequestTimeoutMs, config.httpConnectionTimeoutMs, false, "", null,
+                        null, 30, false, null, null);
                 SocketInitiatorClient client = new SocketInitiatorClient(peeringConfig);
 
                 // Built BEFORE starting the negotiation thread, not after — see
@@ -156,11 +162,15 @@ public final class KeyProviderClientArqit implements KeyProviderClient {
 
                 Thread negotiationThread = new Thread(() -> {
                     try {
-                        client.agreeBilocationKeyJavaCompat(sessionSupplier, notifier, curve).join();
+                        // MLKEM.NoKEM: preserves the pre-26.06 classical-only
+                        // (non-hybrid-PQC) bilocation/P2P key agreement this
+                        // provider already implements — hybrid PQC bilocation
+                        // is Arqit's own new SDK feature, not yet wired here.
+                        client.agreeBilocationKeyJavaCompat(sessionSupplier, notifier, curve, MLKEM.NoKEM).join();
                         TypedKey lastKey = notifier.getCurrentBilocationKey();
                         if (lastKey != null) {
                             for (int i = 0; i < 10; i++) {
-                                client.agreeP2PKeyJavaCompat(lastKey, notifier).join();
+                                client.agreeP2PKeyJavaCompat(lastKey, notifier, curve, MLKEM.NoKEM).join();
                             }
                         }
                     } catch (Exception e) {

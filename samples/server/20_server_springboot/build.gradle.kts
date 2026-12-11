@@ -75,6 +75,39 @@ val stripArqitSdkJars by tasks.registering {
     val inputJars = fileTree(arqitSdkRawDir) {
         include("**/*.jar")
         exclude("**/arqit-quantumcloud-registration/**")
+        // Archived previous-SDK-version jars (java/stls-core's own
+        // rollback copy of the old fat jars, under arqit_sdk/26.01/)
+        // — never ship two SDK generations' classes on the same
+        // runtime classpath at once.
+        exclude("**/26.01/**")
+        // FIPS BouncyCastle (bc-fips/bcpqc-fips/bctls-fips/bcutil-fips,
+        // added to java/stls-core/arqit_sdk/_fips-deps/ for the Arqit
+        // SDK v26.06 runtime requirement — see java/stls-core's own
+        // build.gradle.kts/README "Arqit SDK setup"). Deliberately
+        // excluded here, not just left unstripped: these jars are
+        // almost entirely org/bouncycastle/** themselves (that's their
+        // whole content), so running them through this same
+        // strip-bouncycastle pass below would gut them to near-nothing
+        // — defeating the one thing they're for. Adding them RAW
+        // instead isn't safe either: confirmed via direct byte
+        // comparison that bc-fips-2.1.2.jar shares 791 exact
+        // fully-qualified class names with the pinned
+        // bcprov-jdk18on:1.87 dependency (including
+        // org.bouncycastle.math.ec.rfc7748.X25519 — the exact class
+        // that broke PqcCrypto before, from the OLD bundled
+        // BouncyCastle this same stripping pass already defends
+        // against). Since this sample's runtime classpath is shared
+        // across all three KEY_PROVIDER_NAME choices by design (see
+        // the note above on why that isn't gated), putting the real
+        // FIPS jars on it risks shadowing bcprov-jdk18on's own classes
+        // for `pqc`/`base` runs that never even touch Arqit. Net
+        // effect: KEY_PROVIDER_NAME=arqit against the real cloud does
+        // not currently work in this sample (the SDK's internal HTTPS
+        // client needs a live BouncyCastleFipsProvider at runtime) —
+        // tracked as a known gap, not silently papered over; see
+        // README.md's "Possible future improvement" (an isolated
+        // classloader) for the real fix.
+        exclude("**/_fips-deps/**")
     }
     inputs.files(inputJars)
     outputs.dir(arqitSdkRuntimeDir)
@@ -136,4 +169,17 @@ tasks.matching { it.name in setOf("bootRun", "bootJar", "jar", "test") }.configu
 
 tasks.test {
     useJUnitPlatform()
+}
+
+// New in the Arqit SDK v26.06 sync: the SDK's own resolved dependency
+// tree (now vendored in arqit_sdk/_shared-deps/, since the SDK stopped
+// shipping shaded fat jars) includes jackson-annotations-2.21.jar —
+// the exact same version Spring Boot's own dependency management also
+// resolves here, confirmed by comparing both jars' bytes/version
+// strings. bootJar fails on the resulting duplicate zip entry unless
+// told how to resolve it; EXCLUDE (keep whichever copy is seen first)
+// is safe specifically because the two copies are identical, not a
+// version conflict being silently papered over.
+tasks.withType<Jar> {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }

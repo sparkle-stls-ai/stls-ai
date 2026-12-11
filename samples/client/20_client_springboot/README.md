@@ -59,7 +59,10 @@ ARQIT_CLIENT_CONFIG=/path/to/java/stls-core/arqit_sdk/test-devices/client_config
 ./gradlew bootRun
 ```
 
-## Validated (2026-12-10)
+## Validated
 
 See the server README's validation table — run against this exact
-client, all three providers PASS, `arqit` against the real cloud.
+client. `base`/`pqc` PASS (last re-verified 2026-12-11, after the
+Arqit SDK v26.06 sync). `arqit` against the real cloud PASSED
+2026-12-10 but is currently broken by that same sync — see issue #110
+and the server README's note.

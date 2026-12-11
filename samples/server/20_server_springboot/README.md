@@ -152,22 +152,20 @@ Spring Boot deployment, where the stripping approach would need to be
 re-verified against whatever the actual app's own classpath looks
 like, not re-done from scratch.
 
-## Validated (2026-12-10)
+## Validated
 
 Real round trips end to end for all three providers, run against this
 exact Spring Boot server and the matching
-[`20_client_springboot`](../../client/20_client_springboot/README.md) —
-PASS on each. `arqit` used the real Arqit SKA-Platform™ cloud and the
-already-provisioned throwaway device pair documented in
-`java/stls-core/arqit_sdk/notes.txt`.
+[`20_client_springboot`](../../client/20_client_springboot/README.md).
 
-| Provider | Handshake | Result |
-|---|---|---|
-| `base` | `/stls/handshake`, fixed dev key | PASS |
-| `pqc` | `/stls/pqc/handshake`, real X25519+ML-KEM-768 KEM exchange | PASS |
-| `arqit` | no HTTP handshake payload travels the key — resolved via the real Arqit device in-process; still a real HTTP `/stls/handshake` proof exchange and `/ping` round trip | PASS |
+| Provider | Handshake | Result | Last verified |
+|---|---|---|---|
+| `base` | `/stls/handshake`, fixed dev key | PASS | 2026-12-11 (after the Arqit SDK v26.06 sync) |
+| `pqc` | `/stls/pqc/handshake`, real X25519+ML-KEM-768 KEM exchange | PASS | 2026-12-11 (after the Arqit SDK v26.06 sync) |
+| `arqit` | no HTTP handshake payload travels the key — resolved via the real Arqit device in-process; still a real HTTP `/stls/handshake` proof exchange and `/ping` round trip | **currently broken** — see below | passed 2026-12-10, regressed by the v26.06 sync |
 
-Example (`provider=arqit`, real cloud):
+Example (`provider=arqit`, real cloud, **2026-12-10, before the v26.06
+sync** — kept for reference, not representative of the current state):
 ```
 === 20_springboot core-only bidirectional ping/pong (Java/Spring Boot) — provider=arqit ===
   session established: session_id=a1f47575-48e3-440f-b7a0-682d678787fa
@@ -176,5 +174,21 @@ Example (`provider=arqit`, real cloud):
 RESULT: PASS
 ```
 
-Same shape (session established, c2s sent, s2c received, PASS) confirmed
-for `base` and `pqc`.
+Same shape (session established, c2s sent, s2c received, PASS)
+re-confirmed for `base` and `pqc` on 2026-12-11.
+
+### `arqit` is currently broken against the real cloud (issue #110)
+
+As of the Arqit SDK v26.06 sync, `KEY_PROVIDER_NAME=arqit` fails at
+startup with `NoClassDefFoundError`s (first
+`BouncyCastleFipsProvider`, now also
+`org.apache.logging.log4j.kotlin.LoggingFactoryKt`) coming from the
+SDK's own `BCSSLContextProvider`. Root cause: this sample's jar
+stripping (`stripArqitSdkJars`, see below) was designed around the
+*old* SDK's self-contained `-all.jar`s and now also sweeps up — and
+over-strips — the new `_shared-deps/` jars the v26.06 thin jars
+actually need at runtime. `base`/`pqc` are unaffected (confirmed:
+neither touches the Arqit SDK's own HTTP client at all). See issue
+#110 for the full diagnosis and the planned fix (an isolated
+classloader scoped to the Arqit provider, already anticipated below
+under "Possible future improvement" before this regression existed).

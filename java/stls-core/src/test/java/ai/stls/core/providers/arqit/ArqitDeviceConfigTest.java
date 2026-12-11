@@ -25,10 +25,8 @@ class ArqitDeviceConfigTest {
                   "deviceMetadataFilepath": "/tmp/device-metadata.json",
                   "devicePolicyFilepath": "/tmp/device-policy.json",
                   "region": "eu-west-2",
-                  "authenticationApiUrl": "https://auth.example.arqit.uk",
-                  "userAuthenticationApiUrl": "https://userauth.example.arqit.uk",
-                  "provisioningApiUrl": "https://provisioning.example.arqit.uk",
-                  "policyApiUrl": "https://policy.example.arqit.uk",
+                  "domainName": "example.arqit.uk",
+                  "useTls": false,
                   "socketReceiverIpAddress": "10.0.0.5",
                   "socketReceiverPort": 9443,
                   "socketListeningPort": 9444,
@@ -36,6 +34,7 @@ class ArqitDeviceConfigTest {
                   "hashFunction": "SHA-384",
                   "supportedHashFunctions": ["SHA-256", "SHA-384"],
                   "httpRequestTimeoutMs": 20000,
+                  "httpConnectionTimeoutMs": 8000,
                   "expiryTimeToleranceMs": 5000,
                   "curve": "P384"
                 }
@@ -46,10 +45,8 @@ class ArqitDeviceConfigTest {
         assertEquals("/tmp/device-metadata.json", config.deviceMetadataFilepath);
         assertEquals("/tmp/device-policy.json", config.devicePolicyFilepath);
         assertEquals("eu-west-2", config.region);
-        assertEquals("https://auth.example.arqit.uk", config.authenticationApiUrl);
-        assertEquals("https://userauth.example.arqit.uk", config.userAuthenticationApiUrl);
-        assertEquals("https://provisioning.example.arqit.uk", config.provisioningApiUrl);
-        assertEquals("https://policy.example.arqit.uk", config.policyApiUrl);
+        assertEquals("example.arqit.uk", config.domainName);
+        assertEquals(false, config.useTls);
         assertEquals("10.0.0.5", config.socketReceiverIpAddress);
         assertEquals(9443, config.socketReceiverPort);
         assertEquals(9444, config.socketListeningPort);
@@ -57,6 +54,7 @@ class ArqitDeviceConfigTest {
         assertEquals("SHA-384", config.hashFunction);
         assertArrayEquals(new String[]{"SHA-256", "SHA-384"}, config.supportedHashFunctions);
         assertEquals(20000L, config.httpRequestTimeoutMs);
+        assertEquals(8000L, config.httpConnectionTimeoutMs);
         assertEquals(5000L, config.expiryTimeToleranceMs);
         assertEquals("P384", config.curve);
     }

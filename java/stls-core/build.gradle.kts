@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "ai.stls"
-version = "0.1.12"
+version = "0.1.14"
 description = "Core cryptographic transport layer for STLS — protocol-agnostic symmetric " +
     "encryption, quantum-safe key providers and API key auth (Java/JVM port of python/stls-core)"
 
@@ -40,8 +40,41 @@ val arqitSdkJars = fileTree("arqit_sdk") {
     // see ai.stls.core.providers.arqit's package-info.java), so nothing
     // here ever references uk.arqit.device.registration.*.
     exclude("**/arqit-quantumcloud-registration/**")
+    // Archived old-version jars kept for rollback (see
+    // "Arqit SDK setup" in README.md) — never on the classpath.
+    exclude("26.01/**")
+    // FIPS BouncyCastle (bc-fips/bcpqc-fips/bctls-fips/bcutil-fips) —
+    // excluded from this fileTree entirely, kept in its own directory
+    // and wired separately below. Never on compileOnly/testCompileOnly:
+    // nothing in this port's own source references org.bouncycastle.*
+    // directly (only uk.arqit.device.*), so compilation never needed
+    // it — confirmed by a clean compileJava with it absent.
+    exclude("_fips-deps/**")
 }
 val arqitSdkPresent = !arqitSdkJars.isEmpty
+
+// Since Arqit SDK 26.06, the SDK's own internal HTTPS client
+// (BCSSLContextProvider, used by every real HTTP call — device auth,
+// provisioning, policy) requires the real org.bouncycastle.jcajce.
+// provider.BouncyCastleFipsProvider class at RUNTIME — confirmed by
+// direct reproduction: ArqitRealCloudEndToEndTest fails with
+// NoClassDefFoundError without it. This did not exist in the SDK
+// version arqitSdkJars was previously verified against; it is not
+// optional like the old SDK's own bundled BC was. Kept in its own
+// fileTree, never added to compileOnly/testCompileOnly/the default
+// test runtime classpath — only to the one isolated real-cloud test's
+// runtime below, same gate as arqitSdkJars itself. bc-fips/bcpqc-fips
+// are FIPS-edition BouncyCastle (different artifact, same
+// org.bouncycastle.jcajce.provider.* package names as the regular
+// bcprov-jdk18on:1.87 this project pins for its own PQC provider) —
+// the two are not meant to coexist on one classpath, which is exactly
+// why ArqitRealCloudEndToEndTest must keep running alone
+// (`./gradlew test --tests ArqitRealCloudEndToEndTest`), never
+// alongside PqcCryptoTest/HandshakePqcTest/ClientHandshakeTest in the
+// same JVM.
+val arqitFipsJars = fileTree("arqit_sdk/_fips-deps") {
+    include("**/*.jar")
+}
 
 // Files that import uk.arqit.device.* (the real SDK's packages)
 // directly — everything else in ai.stls.core.providers.arqit (notably
@@ -116,6 +149,7 @@ dependencies {
     // alongside the rest of the suite.
     if (System.getenv("ARQIT_CLIENT_CONFIG") != null && System.getenv("ARQIT_SERVER_CONFIG") != null) {
         testRuntimeOnly(arqitSdkJars)
+        testRuntimeOnly(arqitFipsJars)
     }
 
     testImplementation(platform("org.junit:junit-bom:5.11.0"))
