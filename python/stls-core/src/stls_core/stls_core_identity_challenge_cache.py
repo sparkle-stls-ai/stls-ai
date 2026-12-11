@@ -72,7 +72,13 @@ class PendingChallengeCache:
                     "STLS_IDENTITY_CHALLENGE_CACHE_MAX must be a "
                     f"positive integer, got {raw!r}"
                 ) from None
-        if max_size <= 0:
+        # isinstance, not just <= 0: a caller bypassing the env path
+        # (max_size passed directly) could still hand us a float,
+        # including float("nan") — nan compares False to every <= 0
+        # check, which would otherwise slip through and then also
+        # compare False to _make_room()'s `>=`, silently disabling
+        # the bound (found via external review of this same fix).
+        if not isinstance(max_size, int) or max_size <= 0:
             raise ValueError(
                 "PendingChallengeCache max_size must be a positive "
                 f"integer, got {max_size!r}"

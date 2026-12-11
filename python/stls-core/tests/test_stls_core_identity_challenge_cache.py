@@ -27,6 +27,11 @@ Covers:
      read from STLS_IDENTITY_CHALLENGE_CACHE_MAX (regression: max_size
      0 used to reach an empty-dict popitem() and raise KeyError on the
      very first issue() call instead of failing fast at construction).
+  9. max_size=float("nan") passed directly is also rejected — not
+     just the env-var string path (regression, found via external
+     review: nan compares False to every <= 0 and >= check, so it
+     used to slip past the bound check and then silently disable
+     eviction in _make_room() too).
 """
 
 from __future__ import annotations
@@ -130,3 +135,13 @@ def test_max_size_from_non_numeric_env_rejected_at_construction(monkeypatch):
     monkeypatch.setenv("STLS_IDENTITY_CHALLENGE_CACHE_MAX", "not-a-number")
     with pytest.raises(ValueError):
         PendingChallengeCache()
+
+
+def test_max_size_nan_passed_directly_rejected_at_construction():
+    with pytest.raises(ValueError):
+        PendingChallengeCache(max_size=float("nan"))
+
+
+def test_max_size_float_passed_directly_rejected_at_construction():
+    with pytest.raises(ValueError):
+        PendingChallengeCache(max_size=2.5)

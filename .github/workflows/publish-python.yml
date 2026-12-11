@@ -68,13 +68,21 @@ name: Publish Python packages
 #      of the dependent, from PyPI, by anyone, would fail to resolve.
 #      Split into two jobs so stls-core's publish step (if it runs at
 #      all) completes before any dependent's build/publish starts:
-#      publish-stls-dependents `needs: publish-stls-core` (same
-#      ordering convention already used by publish-node.yml's
-#      publish-stls-core/publish-stls-mcp/publish-stls-identity split).
+#      publish-stls-dependents `needs: publish-stls-core` — plain
+#      `needs:`, no `if: ${{ !cancelled() }}` override, unlike
+#      publish-node.yml's equivalent split. Node's dependents poll the
+#      registry with a bounded retry loop before building ("Point at
+#      the published stls-core before building"), so they fail safely
+#      on their own even if let through after a failed core publish;
+#      these Python dependents have no such check, so letting them run
+#      after publish-stls-core genuinely failed could publish a wheel
+#      whose `stls_core>=X.Y.Z` metadata requirement never became
+#      satisfiable. Plain `needs:` already implies the default
+#      `if: success()`, so dependents simply don't run in that case.
 #      When stls-core's own version didn't change, publish-stls-core
-#      still succeeds quickly
-#      (every step past the "changed" check is skipped), so dependents
-#      aren't held up on a release day nothing in stls-core touched.
+#      still succeeds quickly (every step past the "changed" check is
+#      skipped), so dependents aren't held up on a release day nothing
+#      in stls-core touched.
 on:
   push:
     branches: [main]
@@ -171,7 +179,6 @@ jobs:
 
   publish-stls-dependents:
     needs: publish-stls-core
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

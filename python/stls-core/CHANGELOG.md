@@ -44,6 +44,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`max_size=0` used to reach `OrderedDict.popitem()` on an empty
   store and raise `KeyError` on the very first `issue()` call).
 
+### Fixed (same day, second review pass)
+- The `max_size` validation above still let a non-`int` value through
+  when passed directly to the constructor (only the
+  `STLS_IDENTITY_CHALLENGE_CACHE_MAX` env-var path went through
+  `int()` first) — `max_size=float("nan")` compared `False` to every
+  `<= 0`/`>= ` check and silently disabled the bound again. Now checks
+  `isinstance(max_size, int)` explicitly, both paths.
+- `__init__.py`'s `__version__` constant was still `"0.1.12"` while
+  `pyproject.toml` had already moved to `0.1.13`.
+
 ---
 
 ## [0.1.12] — 2026-12-02

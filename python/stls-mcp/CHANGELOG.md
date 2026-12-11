@@ -23,6 +23,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   trigger a challenge and never complete it.
 - `stls_core` floor raised to `>=0.1.13` for the new
   `PendingChallengeCache`.
+- `__init__.py`'s `__version__` constant was still `"0.1.11"` (stale
+  even before this release), while `pyproject.toml` was already past
+  it — caught alongside the same drift in `stls_core`'s own
+  `__init__.py` during a review pass on the #103 fix.
 
 ---
 
