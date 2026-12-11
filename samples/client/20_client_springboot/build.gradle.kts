@@ -33,6 +33,16 @@ val stripArqitSdkJars by tasks.registering {
     val inputJars = fileTree(arqitSdkRawDir) {
         include("**/*.jar")
         exclude("**/arqit-quantumcloud-registration/**")
+        // Archived previous-SDK-version jars (arqit_sdk/26.01/) — see
+        // the server sample's build.gradle.kts for why.
+        exclude("**/26.01/**")
+        // FIPS BouncyCastle (arqit_sdk/_fips-deps/) — see the server
+        // sample's build.gradle.kts for the full rationale (791 exact
+        // class-name collisions with the pinned bcprov-jdk18on:1.87,
+        // confirmed by direct byte comparison; KEY_PROVIDER_NAME=arqit
+        // against the real cloud is a known, tracked gap in this
+        // sample as a result, not silently papered over).
+        exclude("**/_fips-deps/**")
     }
     inputs.files(inputJars)
     outputs.dir(arqitSdkRuntimeDir)
@@ -95,4 +105,13 @@ tasks.matching { it.name in setOf("bootRun", "bootJar", "jar", "test") }.configu
 
 tasks.test {
     useJUnitPlatform()
+}
+
+// See samples/server/20_server_springboot/build.gradle.kts: the Arqit
+// SDK's own resolved dependency tree (arqit_sdk/_shared-deps/)
+// includes the same jackson-annotations version Spring Boot's own
+// dependency management resolves here — safe to dedupe (identical
+// bytes, not a version conflict).
+tasks.withType<Jar> {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
