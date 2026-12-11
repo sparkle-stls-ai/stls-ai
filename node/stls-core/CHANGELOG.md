@@ -9,6 +9,16 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.14] — 2026-12-11
+
+Version-only bump for cross-language number alignment with
+[`python/stls-core` 0.1.14](../../python/stls-core/CHANGELOG.md) — no
+Node code changed. That release syncs the vendored Arqit SDK, which
+Node only talks to via the Python sidecar, and fixes a stale Python
+test; neither applies here.
+
+---
+
 ## [0.1.13] — 2026-12-11
 
 Mirrors [`python/stls-core` 0.1.13](../../python/stls-core/CHANGELOG.md).

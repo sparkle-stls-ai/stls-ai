@@ -1,6 +1,34 @@
 """
 test_arqit_py_redis_replicas_real.py
 --------------------------------------
+STALE as of the Arqit SDK 26.06 sync (2026-12-11): this script's whole
+premise — N independent OS processes each calling
+KeyProviderServerArqitPy.start() (ARQIT_PY_DEVICE_ROLE=owner) for the
+SAME device — is exactly what the owner-lock guard added by issue #38
+itself (stls_core_providers_arqit_py.py's start(), SET-NX via
+ArqitKeyStoreFactory.build_owner_lock_store()) now deliberately
+refuses: the second replica's start() raises RuntimeError
+("refusing to start as a second owner") instead of racing the real
+cloud. That guard is correct and should stay; this script was simply
+never updated to match it, so check A below can no longer run as
+written. Reproduced directly: with N=2, replica-1 fails fast with
+exactly that RuntimeError (own device/kid, nothing cloud-side wrong).
+
+A correct rewrite would make exactly ONE replica run as
+ARQIT_PY_DEVICE_ROLE=owner (today's `.start()` call) and every other
+replica as ARQIT_PY_DEVICE_ROLE=consumer, resolving sessions via
+KeyProviderArqitPy.create_consumer_session() instead of starting a
+second owner — that path already exists in production code
+(stls_core_providers_arqit_py.py) and was never exercised here. Left
+as a known gap rather than attempted in a hurry: a real-cloud,
+multi-process rewrite deserves its own careful pass, not a quick patch
+bundled into an SDK version sync. main() below exits early with a
+clear message instead of letting replica-1 crash with a raw traceback.
+
+Original module docstring, for the "why" behind this file's design
+(checks B/C/D are still conceptually valid, just unreachable while A's
+premise fails first):
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Validates issue #38 ("Validate one Arqit device shared across replicas
 via the Redis-backed key-store, against the real cloud deploy"):
 whether N independent OS processes ("replicas" — the Cloud Run/GKE
@@ -409,6 +437,19 @@ async def _run(n: int) -> None:
 
 def main() -> None:
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 2
+    if n > 1:
+        print(
+            "This script is stale (see the module docstring, updated "
+            "2026-12-11): every replica here calls start() as "
+            "ARQIT_PY_DEVICE_ROLE=owner, which issue #38's own owner-lock "
+            "guard now refuses for a second process on the same device. "
+            "Needs a rewrite (one owner + N consumers via "
+            "create_consumer_session()) before N>1 can run again. "
+            "Not attempting that rewrite here — exiting instead of letting "
+            "replica-1 crash with a raw RuntimeError traceback.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     sys.path.insert(0, str(SRC_DIR))
     asyncio.run(_run(n))
 

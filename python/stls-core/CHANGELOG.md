@@ -7,6 +7,39 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.14] — 2026-12-11
+
+### Changed
+- Synced the vendored Arqit SKA-Platform™ Python SDK wheels to
+  v26.06 (`arqit-skaplatform-common` 21.0.0 → 21.6.0, `-monitoring`
+  3.0.0 → 3.1.0, `-mqtt-common` 5.0.0 → 5.2.0, `-peering` 20.0.0 →
+  20.2.1, `-registration` 12.0.0 → 12.3.0; `-policy` and
+  `-provisioning` unchanged). Old wheels kept under
+  `arqit_wheels/26.01/` for rollback. Verified against every import
+  and call signature `stls_core_providers_arqit_py.py` uses (no
+  breaking changes), and against the real Arqit cloud: peering,
+  handshake, AES-256-GCM/HMAC roundtrip, and key eviction all still
+  pass; a 3-way same-device concurrency race ran clean. The
+  `DeviceMetadata` singleton our `_ARQIT_PY_START_LOCK` workaround
+  exists for is unchanged in the new SDK, so that workaround stays.
+  `arqit-skaplatform-common` now pins `Brotli==1.2.0` (was
+  `==1.1.0`); the `brotli>=1.2.0` override in `stls-a2a`'s
+  `pyproject.toml` is likely redundant now but was kept rather than
+  dropped on a guess.
+
+### Fixed
+- `tests/test_arqit_py_redis_replicas_real.py` is stale: it starts
+  every replica as `ARQIT_PY_DEVICE_ROLE=owner`, which issue #38's
+  own owner-lock guard now refuses for a second process on the same
+  device — unrelated to this SDK sync, just surfaced by re-running it
+  against the new wheels. `main()` now exits cleanly with an
+  explanatory message for `N>1` instead of letting replica 1 crash
+  with a raw `RuntimeError`. Rewriting it to the correct one-owner +
+  N-consumer (`create_consumer_session()`) pattern is left for a
+  dedicated pass, not bundled into this version sync.
+
+---
+
 ## [0.1.13] — 2026-12-11
 
 ### Added

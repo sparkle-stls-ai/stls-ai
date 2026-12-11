@@ -7,6 +7,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.22] — 2026-12-11
+
+### Changed
+- Updated the `brotli>=1.2.0` override comment in `pyproject.toml`:
+  it used to describe the conflict against
+  `arqit-skaplatform-common==21.0.0`'s exact `Brotli==1.1.0` pin; the
+  SDK sync in `stls-core` 0.1.14 moved that package to 21.6.0, which
+  now pins `Brotli==1.2.0` itself. The override is likely redundant
+  now but is kept as a floor rather than removed on a guess. No
+  functional change.
+
+---
+
 ## [0.1.21] — 2026-12-11
 
 ### Fixed
