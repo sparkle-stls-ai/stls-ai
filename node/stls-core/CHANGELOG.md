@@ -9,6 +9,35 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.13] — 2026-12-11
+
+Mirrors [`python/stls-core` 0.1.13](../../python/stls-core/CHANGELOG.md).
+
+### Added
+- `PendingChallengeCache` (`identity-challenge-cache.ts`, re-exported
+  from the package root) — bounded, atomic-pop pending identity-
+  challenge store, factored out of `stls-mcp`'s `wrapWithAuth()`,
+  which used to use a plain `Map<string, {challenge, mintedAt}>` for
+  this (issue #103). Fixes the same two gaps as the Python port:
+  TOCTOU race on challenge consumption (pop() is now the only read),
+  and unbounded growth (LRU eviction once
+  `STLS_IDENTITY_CHALLENGE_CACHE_MAX`, default 4096, pending entries
+  are reached).
+
+### Fixed (same day, found via external review of the above)
+- `PendingChallengeCache.restoreIfAbsent()` didn't enforce the bound:
+  only `issue()` evicted to stay under `maxSize`, so a burst of
+  verifier-service errors restoring already-popped entries could push
+  the cache to roughly double its configured maximum. Both insertion
+  paths now share one `makeRoom()`, so the bound holds no matter
+  which one grows the cache.
+- `maxSize` (explicit or via `STLS_IDENTITY_CHALLENGE_CACHE_MAX`) is
+  now validated at construction — throws instead of misbehaving later
+  (a non-numeric env value used to become `NaN`, which compares false
+  to `>=` forever, silently disabling the bound entirely).
+
+---
+
 ## [0.1.12] — 2026-12-02
 
 Mirrors [`python/stls-core` 0.1.12](../../python/stls-core/CHANGELOG.md).

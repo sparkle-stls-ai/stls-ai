@@ -7,6 +7,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.13] — 2026-12-11
+
+1:1 port of `python/stls-mcp` 0.1.13.
+
+### Fixed
+- `checkIdentity()` (issue #103): the pending identity-challenge cache
+  now uses `stls-core`'s `PendingChallengeCache` instead of a plain
+  `Map`. Closes a TOCTOU race where two concurrent requests for the
+  same `sessionId`, both carrying the same already-signed
+  presentation for the still-cached challenge, could both read it
+  before either popped it and both independently pass verification —
+  the challenge is now popped (atomically, as the read itself) BEFORE
+  verification runs, not after it succeeds. Also bounds the cache
+  (`STLS_IDENTITY_CHALLENGE_CACHE_MAX`, default 4096, LRU eviction),
+  closing a memory-exhaustion vector from sessions that trigger a
+  challenge and never complete it.
+
+---
+
 ## [0.1.12] — 2026-12-07
 
 1:1 port of `python/stls-mcp` 0.1.12.

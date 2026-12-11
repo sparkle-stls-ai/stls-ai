@@ -41,7 +41,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { HEADER_SESSION_ID } from "stls-core";
+import { HEADER_SESSION_ID, PendingChallengeCache } from "stls-core";
 import type { ApiKeyManager, AuthConfig, RequestLike } from "stls-core";
 import { ERR_IDENTITY_CHALLENGE_REQUIRED, HEADER_IDENTITY_PRESENTATION, HEADER_VERIFIED_SESSION_ID } from "./constants.js";
 import type { VerifiedIdentityStore } from "./identity-context.js";
@@ -156,7 +156,7 @@ function sendJsonError(
 async function checkIdentity(
   request: Request,
   identityVerifier: IdentityVerifierLike | undefined,
-  challenges: Map<string, { challenge: string; mintedAt: number }>,
+  challenges: PendingChallengeCache,
   identityStore: VerifiedIdentityStore | undefined,
 ): Promise<Response | null> {
   if (!identityVerifier) {
@@ -169,12 +169,15 @@ async function checkIdentity(
   }
 
   const presentationHeader = request.headers.get(HEADER_IDENTITY_PRESENTATION)?.trim();
-  const cached = challenges.get(sessionId);
+  // Issue #103: pop() IS the read — there is no separate get(), so a
+  // concurrent request for the same sessionId can never observe the
+  // same cached entry this one just claimed.
+  const cached = challenges.pop(sessionId);
 
   if (!presentationHeader || !cached || Date.now() - cached.mintedAt > IDENTITY_CHALLENGE_TTL_MS) {
     // Same entropy as python/stls-mcp's secrets.token_urlsafe(32).
     const challenge = randomBytes(32).toString("base64url");
-    challenges.set(sessionId, { challenge, mintedAt: Date.now() });
+    challenges.issue(sessionId, challenge, Date.now());
     console.log(`stls-mcp: identity challenge issued for sessionId=${sessionId}`);
     return sendJsonError(401, "Identity presentation required", undefined, {
       code: ERR_IDENTITY_CHALLENGE_REQUIRED,
@@ -188,11 +191,14 @@ async function checkIdentity(
     result = await identityVerifier.verifyRequest(request, { challenge });
   } catch (err) {
     console.error("stls-mcp: identityVerifier.verifyRequest() error:", err);
+    // Not the client's fault — put the challenge back so a transient
+    // identityVerifier outage doesn't force a re-sign.
+    challenges.restoreIfAbsent(sessionId, cached);
     return sendJsonError(503, "Identity verification service unavailable");
   }
 
   if (result.ok) {
-    challenges.delete(sessionId);
+    // Already popped above — nothing left to remove on success.
     if (identityStore) {
       // Issue #74: record the verified, unpacked grant for this
       // session so a tool handler can read it back via
@@ -229,11 +235,12 @@ export function wrapWithAuth(handler: RequestHandler, options: WrapWithAuthOptio
     return handler;
   }
 
-  // {sessionId: {challenge, mintedAt}} — only ever populated when
-  // identityVerifier is configured; see checkIdentity(). Captured per
-  // wrapWithAuth() call, same lifetime as the app it guards (mirrors
-  // python/stls-mcp's _AuthGateASGI instance-level dict).
-  const identityChallenges = new Map<string, { challenge: string; mintedAt: number }>();
+  // Bounded, atomic-pop pending-challenge cache (issue #103) — only
+  // ever populated when identityVerifier is configured; see
+  // checkIdentity(). Captured per wrapWithAuth() call, same lifetime
+  // as the app it guards (mirrors python/stls-mcp's _AuthGateASGI
+  // instance-level cache).
+  const identityChallenges = new PendingChallengeCache();
 
   return async (request: Request): Promise<Response> => {
     // ── 1. Enterprise ApiKeyManager ──────────────────────────────────────

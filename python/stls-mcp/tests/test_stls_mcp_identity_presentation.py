@@ -52,6 +52,7 @@ Coverage:
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
@@ -87,6 +88,30 @@ class FakeIdentityVerifier:
         r = _Result()
         r.ok = self.ok
         r.error = None if self.ok else "fake rejection"
+        return r
+
+
+class SlowIdentityVerifier:
+    """Like FakeIdentityVerifier, but verify_request() awaits before
+    returning — widens the window a real signature check (plus a
+    revocation-status fetch, see #101) would occupy, to actually
+    exercise the race window issue #103 closes rather than relying on
+    two coroutines happening to interleave by luck."""
+
+    def __init__(self, delay: float = 0.05):
+        self.delay = delay
+        self.calls: list[str] = []
+
+    async def verify_request(self, request, *, challenge: str):
+        self.calls.append(challenge)
+        await asyncio.sleep(self.delay)
+
+        class _Result:
+            pass
+
+        r = _Result()
+        r.ok = True
+        r.error = None
         return r
 
 
@@ -412,6 +437,53 @@ async def test_client_retries_identity_challenge_again_after_session_expiry():
     assert client_transport._session_id == SID2
     decoded = json.loads(response.content)
     assert decoded["result"]["method"] == "ping"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_requests_cannot_both_consume_the_same_challenge():
+    """Regression for issue #103's TOCTOU race: two concurrent requests
+    carrying the same signed presentation for the SAME still-cached
+    challenge must not both succeed. Before the fix (pop only after a
+    successful, potentially slow verify_request()), both coroutines
+    would read the same cached challenge before either removed it.
+    With the atomic pop-before-verify fix, only the first to run
+    pop() can ever see the entry — the second gets cached=None and is
+    denied with a freshly minted challenge instead, never even
+    reaching verify_request()."""
+    cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
+    cache.put(SID1, KID1, KEY1)
+    middleware = StlsMcpMiddleware(_echo_plain_app, cache)
+    verifier = SlowIdentityVerifier(delay=0.05)
+    app = wrap_with_auth(middleware, identity_verifier=verifier)
+    transport = StlsTransport(session_key=KEY1, session_id=SID1)
+
+    async with _client(app) as client:
+        resp0 = await client.post(
+            "/mcp-stls",
+            json={"jsonrpc": "2.0", "method": "ping", "id": 1},
+            headers={"X-STLS-Session-ID": SID1},
+        )
+        challenge = resp0.json()["error"]["challenge"]
+
+        envelope = transport.encrypt_json({"jsonrpc": "2.0", "method": "ping", "id": 1})
+
+        async def _attempt():
+            return await client.post(
+                "/mcp-stls",
+                json=envelope,
+                headers={
+                    "X-STLS-Session-ID": SID1,
+                    "X-STLS-Identity-Presentation": "ZmFrZS12cA==",
+                },
+            )
+
+        resp1, resp2 = await asyncio.gather(_attempt(), _attempt())
+
+    statuses = sorted([resp1.status_code, resp2.status_code])
+    assert statuses == [200, 401], (resp1.text, resp2.text)
+    # Only the winner actually reached the (slow) verifier with the
+    # original challenge — the loser never got that far.
+    assert verifier.calls == [challenge]
 
 
 def test_looks_like_identity_challenge_required_distinguishes_session_expired():

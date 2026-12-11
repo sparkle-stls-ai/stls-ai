@@ -7,6 +7,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.13] — 2026-12-11
+
+### Fixed
+- `_AuthGateASGI._check_identity_async()` (issue #103): the pending
+  identity-challenge cache now uses `stls_core.PendingChallengeCache`
+  instead of a plain dict. Closes a TOCTOU race where two concurrent
+  requests for the same `session_id`, both carrying the same already-
+  signed presentation for the still-cached challenge, could both read
+  it before either popped it and both independently pass verification
+  — the challenge is now popped (atomically, as the read itself)
+  BEFORE verification runs, not after it succeeds. Also bounds the
+  cache (`STLS_IDENTITY_CHALLENGE_CACHE_MAX`, default 4096, LRU
+  eviction), closing a memory-exhaustion vector from sessions that
+  trigger a challenge and never complete it.
+- `stls_core` floor raised to `>=0.1.13` for the new
+  `PendingChallengeCache`.
+- `__init__.py`'s `__version__` constant was still `"0.1.11"` (stale
+  even before this release), while `pyproject.toml` was already past
+  it — caught alongside the same drift in `stls_core`'s own
+  `__init__.py` during a review pass on the #103 fix.
+
+---
+
 ## [0.1.12] — 2026-12-07
 
 ### Fixed

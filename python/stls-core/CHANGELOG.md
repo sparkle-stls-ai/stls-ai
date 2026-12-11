@@ -7,6 +7,55 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.13] — 2026-12-11
+
+### Added
+- `PendingChallengeCache` (`stls_core_identity_challenge_cache.py`,
+  re-exported from the package root) — bounded, atomic-pop pending
+  identity-challenge store, factored out of `stls-mcp`'s
+  `_AuthGateASGI` and `stls-a2a`'s `SecureA2AHTTPMiddleware`, which
+  each used to duplicate a plain `Dict[str, Tuple[str, float]]` for
+  this (issue #103). Fixes two gaps in the shared shape:
+  - TOCTOU race on challenge consumption: the old read-then-pop-on-
+    success ordering let two concurrent requests for the same
+    session_id both read the same still-cached challenge before
+    either removed it, so both could independently pass verification
+    against one signed presentation. `pop()` is now the only read —
+    there is no separate `get()` a caller could use to reintroduce
+    the race.
+  - Unbounded growth: a session that triggered a challenge and never
+    completed it used to live in the dict forever. `issue()` now
+    evicts the oldest pending challenge (LRU) once
+    `STLS_IDENTITY_CHALLENGE_CACHE_MAX` (default 4096) entries are
+    pending.
+  Multi-replica sharing (Redis-backed) stays out of scope — tracked
+  separately as issue #105.
+
+### Fixed (same day, found via external review of the above)
+- `PendingChallengeCache.restore_if_absent()` didn't enforce the
+  bound: only `issue()` evicted to stay under `max_size`, so a burst
+  of verifier-service errors restoring already-popped entries could
+  push the cache to roughly double its configured maximum. Both
+  insertion paths now share one `_make_room()`, so the bound holds no
+  matter which one grows the cache.
+- `max_size` (explicit or via `STLS_IDENTITY_CHALLENGE_CACHE_MAX`) is
+  now validated at construction — rejects non-positive and
+  non-integer values with `ValueError` instead of misbehaving later
+  (`max_size=0` used to reach `OrderedDict.popitem()` on an empty
+  store and raise `KeyError` on the very first `issue()` call).
+
+### Fixed (same day, second review pass)
+- The `max_size` validation above still let a non-`int` value through
+  when passed directly to the constructor (only the
+  `STLS_IDENTITY_CHALLENGE_CACHE_MAX` env-var path went through
+  `int()` first) — `max_size=float("nan")` compared `False` to every
+  `<= 0`/`>= ` check and silently disabled the bound again. Now checks
+  `isinstance(max_size, int)` explicitly, both paths.
+- `__init__.py`'s `__version__` constant was still `"0.1.12"` while
+  `pyproject.toml` had already moved to `0.1.13`.
+
+---
+
 ## [0.1.12] — 2026-12-02
 
 ### Fixed

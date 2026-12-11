@@ -45,6 +45,44 @@ name: Publish Python packages
 #
 # This same test step (minus build/publish/tag) also runs on every push
 # and PR via python-tests.yml (issue #57), independent of a version bump.
+#
+# Issue #103 follow-up: this used to be ONE job with all four packages
+# as parallel matrix legs. Two related gaps, both found via external
+# review and confirmed by inspection:
+#   1. Every dependent package pins a `stls_core>=X.Y.Z` floor, and
+#      `pip install -e ".[extras]"` here resolves it from PyPI like any
+#      other dependency — `[tool.uv.sources]`'s local-path override is
+#      uv-only, invisible to plain pip. If a dependent's floor is
+#      raised in the SAME release as this run (a new stls_core feature
+#      it now imports), PyPI doesn't have that version yet and the
+#      dependent's own "Install dev dependencies"/"Run tests" steps
+#      fail outright. Fixed the same way as python-tests.yml: the
+#      publish-stls-dependents job below installs the monorepo's own
+#      python/stls-core in editable mode before its own install step.
+#   2. Even past that, the four packages' PUBLISH steps ran in
+#      parallel matrix legs with no ordering between them — a
+#      dependent's wheel could go live on PyPI with a
+#      `stls_core>=X.Y.Z` metadata requirement before stls-core's own
+#      matching release finished publishing (or before PyPI's index
+#      caught up with it), leaving a real window where `pip install`
+#      of the dependent, from PyPI, by anyone, would fail to resolve.
+#      Split into two jobs so stls-core's publish step (if it runs at
+#      all) completes before any dependent's build/publish starts:
+#      publish-stls-dependents `needs: publish-stls-core` — plain
+#      `needs:`, no `if: ${{ !cancelled() }}` override, unlike
+#      publish-node.yml's equivalent split. Node's dependents poll the
+#      registry with a bounded retry loop before building ("Point at
+#      the published stls-core before building"), so they fail safely
+#      on their own even if let through after a failed core publish;
+#      these Python dependents have no such check, so letting them run
+#      after publish-stls-core genuinely failed could publish a wheel
+#      whose `stls_core>=X.Y.Z` metadata requirement never became
+#      satisfiable. Plain `needs:` already implies the default
+#      `if: success()`, so dependents simply don't run in that case.
+#      When stls-core's own version didn't change, publish-stls-core
+#      still succeeds quickly (every step past the "changed" check is
+#      skipped), so dependents aren't held up on a release day nothing
+#      in stls-core touched.
 on:
   push:
     branches: [main]
@@ -60,18 +98,92 @@ permissions:
   id-token: write # PyPI trusted publishing (OIDC) — see repo setup notes
 
 jobs:
-  publish:
+  publish-stls-core:
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-stls-core
+      url: https://pypi.org/project/stls_core/
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check whether this package's version changed
+        id: version
+        working-directory: python/stls-core
+        run: |
+          python - "stls_core" <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          import sys
+          import tomllib
+          import urllib.error
+          import urllib.request
+
+          dist_name = sys.argv[1]
+          local_version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+
+          try:
+              with urllib.request.urlopen(f"https://pypi.org/pypi/{dist_name}/json") as r:
+                  published_version = json.load(r)["info"]["version"]
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise
+              published_version = ""  # package never published
+
+          print(f"local={local_version}")
+          print(f"changed={'true' if local_version != published_version else 'false'}")
+          EOF
+
+      - name: Install dev dependencies
+        if: steps.version.outputs.changed == 'true'
+        working-directory: python/stls-core
+        run: pip install -e ".[dev]"
+
+      - name: Run tests
+        if: steps.version.outputs.changed == 'true'
+        working-directory: python/stls-core
+        run: pytest
+
+      - name: Build sdist and wheel
+        if: steps.version.outputs.changed == 'true'
+        working-directory: python/stls-core
+        run: |
+          python -m pip install --upgrade build
+          python -m build
+
+      - name: Publish to PyPI
+        if: steps.version.outputs.changed == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/stls-core/dist
+          skip-existing: true
+
+      - name: Tag the release
+        if: steps.version.outputs.changed == 'true'
+        run: |
+          tag="stls_core-py-v${{ steps.version.outputs.local }}"
+          git tag "$tag"
+          git push origin "$tag" || {
+            # Same race as the publish step above: a concurrent run for
+            # the same version may have already pushed this exact tag.
+            # Only swallow that specific case, not a real push failure.
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+              echo "Tag $tag already exists on origin (published by a concurrent run) — not fatal."
+            else
+              exit 1
+            fi
+          }
+
+  publish-stls-dependents:
+    needs: publish-stls-core
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - dir: python/stls-core
-            dist_name: stls_core
-            pypi_environment: pypi-stls-core
-            run_tests: true
-            test_args: ""
-            extras: "dev"
           - dir: python/stls-a2a
             dist_name: stls_a2a
             pypi_environment: pypi-stls-a2a
@@ -104,7 +216,7 @@ jobs:
     # Must match the PyPI project's configured Trusted Publisher
     # environment name (one-time setup per project on pypi.org). PyPI
     # requires the (owner, repo, workflow file, environment) tuple to be
-    # unique per project — since all four packages share this same
+    # unique per project — since these packages share this same
     # workflow file, each needs its own environment name here, or the
     # second project's pending-publisher registration collides with the
     # first's.
@@ -144,6 +256,10 @@ jobs:
           print(f"local={local_version}")
           print(f"changed={'true' if local_version != published_version else 'false'}")
           EOF
+
+      - name: Install local stls_core first (monorepo — avoids depending on a floor not yet on PyPI)
+        if: steps.version.outputs.changed == 'true' && matrix.run_tests
+        run: pip install -e python/stls-core
 
       - name: Install dev dependencies
         if: steps.version.outputs.changed == 'true' && matrix.run_tests
