@@ -545,6 +545,21 @@ no new release cut, same package, more of it ported.
   added a repo-wide `bin/` rule to `.gitignore` (same pattern already
   existed, untracked, under `java/stls-core/bin/` itself).
 
+### Known gap to carry into a future Java `stls-mcp` port (issue #103)
+- `python/stls-core` 0.1.13 / `node/stls-core` 0.1.13 added
+  `PendingChallengeCache`, a bounded, atomic-pop pending
+  identity-challenge cache, to close a TOCTOU race (two concurrent
+  requests sharing one signed presentation could both pass
+  verification) and an unbounded-growth memory-exhaustion vector in
+  the identity-presentation challenge gate (issue #15 gap #1 / #46).
+  Not applicable here: that gate lives in `stls-mcp`'s
+  `_AuthGateASGI`/`SecureA2AHTTPMiddleware`, not in `stls-core`
+  itself, and neither has a Java port yet (issue #96, a planned Java
+  `stls-mcp`, is still in its analysis phase — no code written). No
+  code change in this package for #103; noted here only so the
+  eventual #96 port builds the challenge cache atomic-pop-first from
+  day one instead of reintroducing the race Python/Node already fixed.
+
 ---
 
 ## [0.1.12] — 2026-12-10

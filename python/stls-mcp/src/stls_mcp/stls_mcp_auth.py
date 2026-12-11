@@ -53,9 +53,9 @@ import json
 import logging
 import secrets
 import time
-from typing import Any, Awaitable, Callable, Dict, MutableMapping, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, MutableMapping, Optional
 
-from stls_core import HEADER_SESSION_ID
+from stls_core import HEADER_SESSION_ID, PendingChallengeCache
 
 from .stls_mcp_constants import ERR_IDENTITY_CHALLENGE_REQUIRED, HEADER_IDENTITY_PRESENTATION
 
@@ -156,11 +156,11 @@ class _AuthGateASGI:
         self._auth = auth
         self._api_key_manager = api_key_manager
         self._identity_verifier = identity_verifier
-        # {session_id: (challenge, minted_at_monotonic)} — only ever
-        # populated when identity_verifier is configured; see
-        # _check_identity_async(). Same shape as stls-a2a's
+        # Bounded, atomic-pop pending-challenge cache (issue #103) — only
+        # ever populated when identity_verifier is configured; see
+        # _check_identity_async(). Same class as stls-a2a's
         # SecureA2AHTTPMiddleware._identity_challenges.
-        self._identity_challenges: Dict[str, Tuple[str, float]] = {}
+        self._identity_challenges = PendingChallengeCache()
 
     def _gate_enabled(self) -> bool:
         return (
@@ -265,13 +265,17 @@ class _AuthGateASGI:
             return None
 
         presentation_header = request.headers.get(HEADER_IDENTITY_PRESENTATION, "").strip()
-        cached = self._identity_challenges.get(session_id)
+        # Issue #103: pop IS the read — there is no separate get(), so a
+        # concurrent request for the same session_id can never observe
+        # the same cached entry this one just claimed. Whatever happens
+        # below, this entry is already gone from the cache.
+        cached = self._identity_challenges.pop(session_id)
 
         if not presentation_header or cached is None or (
             time.monotonic() - cached[1] > _IDENTITY_CHALLENGE_TTL_SECONDS
         ):
             challenge = secrets.token_urlsafe(32)
-            self._identity_challenges[session_id] = (challenge, time.monotonic())
+            self._identity_challenges.issue(session_id, challenge, time.monotonic())
             logger.info("Identity challenge issued for session_id=%s", session_id)
             return _Denial(
                 401, "Identity presentation required",
@@ -283,10 +287,13 @@ class _AuthGateASGI:
             result = await self._identity_verifier.verify_request(request, challenge=challenge)
         except Exception as exc:
             logger.error("identity_verifier.verify_request() error: %s", exc)
+            # Not the client's fault — put the challenge back so a
+            # transient identity_verifier outage doesn't force a re-sign.
+            self._identity_challenges.restore_if_absent(session_id, cached)
             return _Denial(503, "Identity verification service unavailable")
 
         if result.ok:
-            self._identity_challenges.pop(session_id, None)
+            # Already popped above — nothing left to remove on success.
             # Issue #74: stash the verified, unpacked credential
             # (scope, requestor/grantor DIDs) on request.state instead
             # of letting it fall out of scope the moment .ok is True.

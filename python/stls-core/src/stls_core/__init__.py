@@ -60,6 +60,7 @@ from .stls_core_client_handshake import (
     perform_client_handshake,
     perform_pqc_client_handshake,
 )
+from .stls_core_identity_challenge_cache import PendingChallengeCache
 from .stls_core_session_establish import establish_session, resolve_transport
 from .stls_core_http_retry import request_with_retry, send_with_retry, stream_with_retry
 from .providers import (
@@ -140,6 +141,8 @@ __all__ = [
     "SessionCacheFactory",
     "InMemorySessionCache",
     "RedisSessionCache",
+    # identity-challenge cache (issue #103)
+    "PendingChallengeCache",
     # standard handshake
     "HandshakeRequest",
     "HandshakeResponse",

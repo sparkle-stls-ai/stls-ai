@@ -32,7 +32,7 @@ from .stls_a2a_adapters import (
     a2a_to_agent_request,
     agent_response_to_a2a
 )
-from stls_core import KeySessionProvider, SessionCacheBase, SessionCacheFactory, StlsTransport
+from stls_core import KeySessionProvider, PendingChallengeCache, SessionCacheBase, SessionCacheFactory, StlsTransport
 from .stls_a2a_task import task_store, TaskState, to_task_state_proto_name
 
 
@@ -729,13 +729,11 @@ class SecureA2AHTTPMiddleware:
         self.auth = auth
         self.api_key_manager = api_key_manager
         self.identity_verifier = identity_verifier
-        # {session_id: (challenge, minted_at_monotonic)} — only ever
-        # populated when identity_verifier is configured; see
-        # _check_identity_async(). Unbounded by session count only in
-        # the sense that SessionCache itself already is; a session with
-        # no valid presentation yet holds exactly one entry here until
-        # it either verifies (popped) or the session itself expires.
-        self._identity_challenges: Dict[str, Any] = {}
+        # Bounded, atomic-pop pending-challenge cache (issue #103) — only
+        # ever populated when identity_verifier is configured; see
+        # _check_identity_async(). Same class as stls-mcp's
+        # _AuthGateASGI._identity_challenges.
+        self._identity_challenges = PendingChallengeCache()
         self._closed = False
 
     def _check_auth(self, request: Any) -> Optional[Any]:
@@ -907,13 +905,16 @@ class SecureA2AHTTPMiddleware:
             )
 
         presentation_header = request.headers.get("X-STLS-Identity-Presentation", "").strip()
-        cached = self._identity_challenges.get(session_id)
+        # Issue #103: pop IS the read — there is no separate get(), so a
+        # concurrent request for the same session_id can never observe
+        # the same cached entry this one just claimed.
+        cached = self._identity_challenges.pop(session_id)
 
         if not presentation_header or cached is None or (
             time.monotonic() - cached[1] > _IDENTITY_CHALLENGE_TTL_SECONDS
         ):
             challenge = secrets.token_urlsafe(32)
-            self._identity_challenges[session_id] = (challenge, time.monotonic())
+            self._identity_challenges.issue(session_id, challenge, time.monotonic())
             logger.info("Identity challenge issued for session_id=%s", session_id)
             return _challenge_required_response(challenge)
 
@@ -922,6 +923,9 @@ class SecureA2AHTTPMiddleware:
             result = await self.identity_verifier.verify_request(request, challenge=challenge)
         except Exception as exc:
             logger.error("identity_verifier.verify_request() error: %s", exc)
+            # Not the client's fault — put the challenge back so a
+            # transient identity_verifier outage doesn't force a re-sign.
+            self._identity_challenges.restore_if_absent(session_id, cached)
             return _JSONResponse(
                 status_code=503,
                 content={
@@ -932,7 +936,7 @@ class SecureA2AHTTPMiddleware:
             )
 
         if result.ok:
-            self._identity_challenges.pop(session_id, None)
+            # Already popped above — nothing left to remove on success.
             # Issue #74: the ok/error check used to be the end of this
             # result's life — the verified, unpacked credential (scope,
             # requestor/grantor DIDs) was discarded right here, so

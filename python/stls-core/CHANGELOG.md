@@ -7,6 +7,32 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.13] — 2026-12-11
+
+### Added
+- `PendingChallengeCache` (`stls_core_identity_challenge_cache.py`,
+  re-exported from the package root) — bounded, atomic-pop pending
+  identity-challenge store, factored out of `stls-mcp`'s
+  `_AuthGateASGI` and `stls-a2a`'s `SecureA2AHTTPMiddleware`, which
+  each used to duplicate a plain `Dict[str, Tuple[str, float]]` for
+  this (issue #103). Fixes two gaps in the shared shape:
+  - TOCTOU race on challenge consumption: the old read-then-pop-on-
+    success ordering let two concurrent requests for the same
+    session_id both read the same still-cached challenge before
+    either removed it, so both could independently pass verification
+    against one signed presentation. `pop()` is now the only read —
+    there is no separate `get()` a caller could use to reintroduce
+    the race.
+  - Unbounded growth: a session that triggered a challenge and never
+    completed it used to live in the dict forever. `issue()` now
+    evicts the oldest pending challenge (LRU) once
+    `STLS_IDENTITY_CHALLENGE_CACHE_MAX` (default 4096) entries are
+    pending.
+  Multi-replica sharing (Redis-backed) stays out of scope — tracked
+  separately as issue #105.
+
+---
+
 ## [0.1.12] — 2026-12-02
 
 ### Fixed

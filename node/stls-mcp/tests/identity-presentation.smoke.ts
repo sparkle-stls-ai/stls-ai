@@ -41,6 +41,8 @@
  *      session (same bug/fix as stls-a2a's STLSHttpxTransport, 0.1.20)
  *   10. looksLikeIdentityChallengeRequired distinguishes the identity
  *      error from a session-expiry 401
+ *   11. regression (issue #103): two concurrent requests sharing the
+ *      same still-cached challenge cannot both pass verification
  */
 
 import assert from "node:assert/strict";
@@ -65,6 +67,19 @@ class FakeIdentityVerifier implements IdentityVerifierLike {
   async verifyRequest(_request: Request, options: { challenge: string }) {
     this.calls.push(options.challenge);
     return this.ok ? { ok: true } : { ok: false, error: "fake rejection" };
+  }
+}
+
+/** Like FakeIdentityVerifier, but verifyRequest() awaits before
+ * returning — widens the window a real signature check would occupy,
+ * to actually exercise the race window issue #103 closes. */
+class SlowIdentityVerifier implements IdentityVerifierLike {
+  calls: string[] = [];
+  constructor(private readonly delayMs: number) {}
+  async verifyRequest(_request: Request, options: { challenge: string }) {
+    this.calls.push(options.challenge);
+    await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+    return { ok: true };
   }
 }
 
@@ -368,6 +383,50 @@ async function main(): Promise<void> {
     assert.equal(await looksLikeIdentityChallengeRequired(notJson), undefined);
 
     console.log("OK: 10 looksLikeIdentityChallengeRequired distinguishes session expiry");
+  }
+
+  // 11 — regression for issue #103's TOCTOU race: two concurrent
+  // requests carrying the same signed presentation for the SAME
+  // still-cached challenge must not both succeed. Before the fix (pop
+  // only after a successful, potentially slow verifyRequest()), both
+  // calls would read the same cached challenge before either removed
+  // it. With the atomic pop-before-verify fix, only the first to run
+  // pop() can ever see the entry — the second gets undefined and is
+  // denied with a freshly minted challenge instead, never even
+  // reaching verifyRequest().
+  {
+    const cache = new InMemorySessionCache({ maxSize: 10, ttlSeconds: 60 });
+    const key1 = freshKey();
+    await cache.put(SID1, KID1, key1);
+    const verifier = new SlowIdentityVerifier(50);
+    const handler = wrapWithAuth(encryptedHandler(echoInnerHandle, cache), { identityVerifier: verifier });
+
+    const resp0 = await handler(
+      new Request(STLS_URL, {
+        method: "POST",
+        headers: { "X-STLS-Session-ID": SID1 },
+        body: JSON.stringify({ jsonrpc: "2.0", method: "ping", id: 1 }),
+      }),
+    );
+    const body0 = (await resp0.json()) as { error: { challenge: string } };
+    const challenge = body0.error.challenge;
+
+    const transport = new StlsTransport(key1, SID1);
+    const envelope = transport.encryptJson({ jsonrpc: "2.0", method: "ping", id: 1 });
+    const attempt = () =>
+      handler(
+        new Request(STLS_URL, {
+          method: "POST",
+          headers: { "X-STLS-Session-ID": SID1, "X-STLS-Identity-Presentation": "ZmFrZS12cA==" },
+          body: JSON.stringify(envelope),
+        }),
+      );
+
+    const [resp1, resp2] = await Promise.all([attempt(), attempt()]);
+    const statuses = [resp1.status, resp2.status].sort();
+    assert.deepEqual(statuses, [200, 401]);
+    assert.deepEqual(verifier.calls, [challenge]);
+    console.log("OK: 11 concurrent requests cannot both consume the same challenge");
   }
 
   console.log("\nAll identity-presentation.smoke.ts checks passed.");
