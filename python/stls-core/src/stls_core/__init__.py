@@ -24,8 +24,7 @@ from .stls_core_constants import (
     ENV_HANDSHAKE_TRUSTED_KEY_ED25519,
     ENV_HANDSHAKE_TRUSTED_KEY_MLDSA,
     ENV_ANTI_REPLAY_BACKEND,
-    ENV_ANTI_REPLAY_WINDOW_SIZE,
-    ENV_ANTI_REPLAY_REQUIRED,
+    ENV_ANTI_REPLAY_WINDOW_SECONDS,
     HANDSHAKE_PATH,
     HANDSHAKE_PQC_PATH,
     HEADER_API_KEY,
@@ -85,6 +84,12 @@ from .stls_core_identity_challenge_cache import (
     PendingChallengeCacheBase,
     PendingChallengeCacheFactory,
     RedisPendingChallengeCache,
+)
+from .stls_core_anti_replay import (
+    AntiReplayWindowBase,
+    AntiReplayWindowFactory,
+    InMemoryAntiReplayWindow,
+    RedisAntiReplayWindow,
 )
 from .stls_core_session_establish import establish_session, resolve_transport
 from .stls_core_http_retry import request_with_retry, send_with_retry, stream_with_retry
@@ -164,8 +169,7 @@ __all__ = [
     "ENV_HANDSHAKE_TRUSTED_KEY_ED25519",
     "ENV_HANDSHAKE_TRUSTED_KEY_MLDSA",
     "ENV_ANTI_REPLAY_BACKEND",
-    "ENV_ANTI_REPLAY_WINDOW_SIZE",
-    "ENV_ANTI_REPLAY_REQUIRED",
+    "ENV_ANTI_REPLAY_WINDOW_SECONDS",
     # crypto
     "AtRestCipher",
     "StlsEnvelope",
@@ -183,6 +187,11 @@ __all__ = [
     "PendingChallengeCacheFactory",
     "InMemoryPendingChallengeCache",
     "RedisPendingChallengeCache",
+    # anti-replay window (issue #100)
+    "AntiReplayWindowBase",
+    "AntiReplayWindowFactory",
+    "InMemoryAntiReplayWindow",
+    "RedisAntiReplayWindow",
     # standard handshake
     "HandshakeRequest",
     "HandshakeResponse",

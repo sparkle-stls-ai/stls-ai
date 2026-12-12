@@ -178,14 +178,21 @@ ENV_HANDSHAKE_TRUSTED_KEY_MLDSA: str = "STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_MLDS
 """Client-side: base64-encoded ML-DSA-65 public key, pinned and verified against every handshake response."""
 
 # Anti-replay (issue #100)
+#
+# Design note: rather than a new sequence-number field (which would need
+# wire-format changes and cross-replica-coordinated counters — two
+# independent server replicas reconstituting the same StlsTransport from
+# shared derived keys, issue #20, could otherwise race to assign the same
+# seq to two distinct legitimate messages), this tracks the IV each
+# encrypt() call already generates (96 random bits, already required to
+# be fresh per message for AES-GCM's own security). No envelope field
+# changes, no StlsTransport changes, works unmodified against every
+# protocol version. See stls_core_anti_replay.py.
 ENV_ANTI_REPLAY_BACKEND: str = "STLS_ANTI_REPLAY_BACKEND"
-"""Anti-replay window backend: "memory" (default) | "redis" — same selection pattern as SESSION_CACHE_BACKEND."""
+"""Anti-replay window backend: "memory" (default) | "redis" — same selection pattern as SESSION_CACHE_BACKEND / PENDING_CHALLENGE_CACHE_BACKEND."""
 
-ENV_ANTI_REPLAY_WINDOW_SIZE: str = "STLS_ANTI_REPLAY_WINDOW_SIZE"
-"""Width of the sliding anti-replay window (how many of the most recent sequence numbers are tracked per session+direction). Default: 256."""
-
-ENV_ANTI_REPLAY_REQUIRED: str = "STLS_ANTI_REPLAY_REQUIRED"
-"""If "true", an envelope with no sequence number (protocol 1.0 peer) is REJECTED instead of silently skipping the anti-replay check. Default: "false", same rollout posture as ENV_HANDSHAKE_IDENTITY_REQUIRED."""
+ENV_ANTI_REPLAY_WINDOW_SECONDS: str = "STLS_ANTI_REPLAY_WINDOW_SECONDS"
+"""How long a seen IV is remembered and rejected if replayed again, in seconds. Default: 300 (5 minutes) — comfortably covers realistic request/retry latency without growing the tracked set unbounded."""
 
 
 # ---------------------------------------------------------------------------

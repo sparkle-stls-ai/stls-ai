@@ -33,6 +33,8 @@ from .stls_a2a_adapters import (
     agent_response_to_a2a
 )
 from stls_core import KeySessionProvider, PendingChallengeCacheFactory, SessionCacheBase, SessionCacheFactory, StlsTransport
+from stls_core.stls_core_anti_replay import AntiReplayWindowBase
+from stls_core.stls_core_constants import ENVELOPE_IV
 from .stls_a2a_task import task_store, TaskState, to_task_state_proto_name
 
 
@@ -736,6 +738,7 @@ class SecureA2AHTTPMiddleware:
         auth: Optional[AuthConfig] = None,
         api_key_manager: Optional[Any] = None,
         identity_verifier: Optional[Any] = None,
+        anti_replay: Optional[AntiReplayWindowBase] = None,
     ):
         """
         Args:
@@ -759,6 +762,19 @@ class SecureA2AHTTPMiddleware:
                                   = disabled: zero header parsing, zero
                                   challenge-cache use, zero behavior change
                                   for every existing caller.
+            anti_replay:          Optional AntiReplayWindowBase (issue #100).
+                                  None (default) = disabled, same opt-in
+                                  posture as identity_verifier above — pass
+                                  stls_core.AntiReplayWindowFactory.build()
+                                  to enable. Checked AFTER transport.decrypt_
+                                  message() succeeds (process_secure_request/
+                                  process_secure_stream), so only
+                                  cryptographically authentic envelopes ever
+                                  consume anti-replay tracking. Protects the
+                                  request path only (client → server) —
+                                  response replay (server → client) is not
+                                  this issue's concern, see
+                                  stls_core_anti_replay.py's module docstring.
         """
         self.key_session_provider = key_session_provider
         # LRU+TTL SessionCache shared with stls-mcp (stls_core).
@@ -779,6 +795,7 @@ class SecureA2AHTTPMiddleware:
         self._identity_challenges = PendingChallengeCacheFactory.build(
             ttl_seconds=_IDENTITY_CHALLENGE_TTL_SECONDS
         )
+        self.anti_replay = anti_replay
         self._closed = False
 
     def _check_auth(self, request: Any) -> Optional[Any]:
@@ -1253,6 +1270,14 @@ class SecureA2AHTTPMiddleware:
         # Decrypts the message
         decrypted_msg = transport.decrypt_message(encrypted_data)
         logger.debug(f"Decrypted message: {decrypted_msg}")
+
+        # Anti-replay check (issue #100) — AFTER decryption succeeds, so
+        # only a cryptographically authentic envelope's IV is tracked.
+        if self.anti_replay is not None:
+            import base64 as _base64
+            iv = _base64.b64decode(encrypted_data[ENVELOPE_IV])
+            if not await self.anti_replay.check_and_mark(session_id, iv):
+                raise ValueError("Replay detected — this exact message has already been processed")
 
         # Converts the A2A message into an AgentRequest
         agent_request = a2a_to_agent_request({
@@ -1788,6 +1813,15 @@ class SecureA2AHTTPMiddleware:
         try:
             transport = self.get_transport(session_id)
             decrypted_msg = transport.decrypt_message(encrypted_data)
+            if self.anti_replay is not None:
+                import base64 as _base64
+                iv = _base64.b64decode(encrypted_data[ENVELOPE_IV])
+                if not await self.anti_replay.check_and_mark(session_id, iv):
+                    yield _sse_event("error", {
+                        "code": -32600,
+                        "message": "Replay detected — this exact message has already been processed",
+                    })
+                    return
         except SessionExpiredError as e:
             yield _sse_event("error", {"code": ERR_SESSION_EXPIRED, "message": str(e)})
             return
@@ -2199,6 +2233,7 @@ def create_secure_a2a_endpoint(
     api_key_manager: Optional[Any] = None,
     agent_name: Optional[str] = None,
     identity_verifier: Optional[Any] = None,
+    anti_replay: Optional[AntiReplayWindowBase] = None,
 ):
     """
     Adds A2A endpoints (encrypted and, optionally, plain) to a FastAPI/Starlette app.
@@ -2233,6 +2268,11 @@ def create_secure_a2a_endpoint(
                                 SecureA2AHTTPMiddleware's own docstring for the
                                 exact duck type and the off-by-default guarantee.
                                 None (default) = disabled, no behavior change.
+        anti_replay:            Optional AntiReplayWindowBase (issue #100).
+                                None (default) = disabled. Pass
+                                stls_core.AntiReplayWindowFactory.build()
+                                to enable. See SecureA2AHTTPMiddleware's own
+                                docstring for exactly where it's checked.
     """
     from starlette.requests import Request
     from starlette.responses import JSONResponse
@@ -2256,6 +2296,7 @@ def create_secure_a2a_endpoint(
         auth=auth,
         api_key_manager=api_key_manager,
         identity_verifier=identity_verifier,
+        anti_replay=anti_replay,
     )
 
     # ── Centralized registry on the app ─────────────────────────────────────
