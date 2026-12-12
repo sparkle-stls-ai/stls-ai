@@ -18,6 +18,14 @@ from .stls_core_constants import (
     ENV_AUTH_REFRESH_INTERVAL,
     ENV_KEY_PROVIDER_NAME,
     ENV_KEY_SESSION_PORT,
+    ENV_HANDSHAKE_IDENTITY_REQUIRED,
+    ENV_HANDSHAKE_SIGNING_KEY_ED25519,
+    ENV_HANDSHAKE_SIGNING_KEY_MLDSA,
+    ENV_HANDSHAKE_TRUSTED_KEY_ED25519,
+    ENV_HANDSHAKE_TRUSTED_KEY_MLDSA,
+    ENV_ANTI_REPLAY_BACKEND,
+    ENV_ANTI_REPLAY_WINDOW_SIZE,
+    ENV_ANTI_REPLAY_REQUIRED,
     HANDSHAKE_PATH,
     HANDSHAKE_PQC_PATH,
     HEADER_API_KEY,
@@ -29,6 +37,16 @@ from .stls_core_constants import (
     HKDF_INFO_AES,
     HKDF_INFO_HMAC,
     STLS_VERSION,
+    STLS_VERSION_2_0,
+    SUPPORTED_PROTOCOL_VERSIONS,
+)
+from .stls_core_handshake_identity import (
+    HandshakeIdentitySigner,
+    HandshakeIdentityVerifier,
+    StaticPinnedKeySigner,
+    StaticPinnedKeyVerifier,
+    build_handshake_identity_transcript,
+    handshake_identity_required,
 )
 from .stls_core_atrest import AtRestCipher
 from .stls_core_crypto import StlsEnvelope, StlsTransport
@@ -54,6 +72,7 @@ from .stls_core_handshake_pqc import (
     derive_session_key_client,
     perform_pqc_handshake,
     verify_pqc_handshake_proof,
+    verify_pqc_handshake_identity,
 )
 from .stls_core_client_handshake import (
     StlsHandshakeFailed,
@@ -116,6 +135,8 @@ __version__ = "0.1.15"
 __all__ = [
     # constants
     "STLS_VERSION",
+    "STLS_VERSION_2_0",
+    "SUPPORTED_PROTOCOL_VERSIONS",
     "HANDSHAKE_PATH",
     "HANDSHAKE_PQC_PATH",
     "HEADER_SESSION_ID",
@@ -136,6 +157,15 @@ __all__ = [
     "ENV_AUTH_PG_DSN",
     "ENV_AUTH_KEY_TTL",
     "ENV_AUTH_REFRESH_INTERVAL",
+    # handshake identity (issue #99) / anti-replay (issue #100) env vars
+    "ENV_HANDSHAKE_IDENTITY_REQUIRED",
+    "ENV_HANDSHAKE_SIGNING_KEY_ED25519",
+    "ENV_HANDSHAKE_SIGNING_KEY_MLDSA",
+    "ENV_HANDSHAKE_TRUSTED_KEY_ED25519",
+    "ENV_HANDSHAKE_TRUSTED_KEY_MLDSA",
+    "ENV_ANTI_REPLAY_BACKEND",
+    "ENV_ANTI_REPLAY_WINDOW_SIZE",
+    "ENV_ANTI_REPLAY_REQUIRED",
     # crypto
     "AtRestCipher",
     "StlsEnvelope",
@@ -166,6 +196,14 @@ __all__ = [
     "perform_pqc_handshake",
     "derive_session_key_client",
     "verify_pqc_handshake_proof",
+    # handshake identity (issue #99) / version negotiation (issue #106)
+    "HandshakeIdentitySigner",
+    "HandshakeIdentityVerifier",
+    "StaticPinnedKeySigner",
+    "StaticPinnedKeyVerifier",
+    "build_handshake_identity_transcript",
+    "handshake_identity_required",
+    "verify_pqc_handshake_identity",
     # client handshake
     "StlsHandshakeFailed",
     "perform_client_handshake",

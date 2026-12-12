@@ -14,6 +14,28 @@ Importable from any module with no circular import risk.
 STLS_VERSION: str = "1.0"
 """STLS protocol version included in every encrypted envelope."""
 
+STLS_VERSION_2_0: str = "2.0"
+"""
+Protocol version 2.0 (issues #99/#100/#106): a PQC handshake negotiated
+at this version or above carries a long-term identity signature over
+its transcript (see stls_core_handshake_identity.py), and the
+StlsTransport built from it uses anti-replay sequence numbers in the
+envelope's AAD (see stls_core_anti_replay.py). A session negotiated at
+"1.0" behaves exactly as before — no signature, no sequence numbers —
+so an old client/server on either side of a rolling deploy keeps
+working unchanged.
+"""
+
+SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (STLS_VERSION, STLS_VERSION_2_0)
+"""
+All protocol versions this build of stls-core can speak, highest-
+capability last. PQCHandshakeRequest.supported_protocols defaults to
+this; perform_pqc_handshake() negotiates the highest version BOTH
+sides declare support for (fails closed — PQCHandshakeError — if there
+is no overlap at all, which cannot happen between two builds of this
+same list, only against a hypothetical future build that drops "1.0").
+"""
+
 
 # ---------------------------------------------------------------------------
 # HTTP headers
@@ -130,6 +152,40 @@ ENV_AUTH_KEY_TTL: str = "AUTH_KEY_TTL"
 
 ENV_AUTH_REFRESH_INTERVAL: str = "AUTH_REFRESH_INTERVAL"
 """Interval in seconds for the BackgroundRefresher. Default: 300."""
+
+# Handshake long-term identity (issue #99)
+ENV_HANDSHAKE_IDENTITY_REQUIRED: str = "STLS_HANDSHAKE_IDENTITY_REQUIRED"
+"""
+If "true", a PQC handshake that lacks a valid long-term identity
+signature (or negotiates below protocol 2.0) is REJECTED outright —
+fail-closed, no silent fallback to the unauthenticated 1.0 scheme.
+Default: "false" (signature added when a signer/verifier is
+configured, but not yet mandatory) — meant to be flipped to "true"
+only once every client and server in a deployment has been upgraded,
+so the rollout itself never breaks a mixed-version fleet.
+"""
+
+ENV_HANDSHAKE_SIGNING_KEY_ED25519: str = "STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_ED25519"
+"""Server-side: base64-encoded Ed25519 private key (32 raw bytes) used to sign the PQC handshake transcript. Unset = Ed25519 signing disabled. Same inline-base64 convention as STLS_CORE_ATREST_KEY."""
+
+ENV_HANDSHAKE_SIGNING_KEY_MLDSA: str = "STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_MLDSA"
+"""Server-side: base64-encoded ML-DSA-65 private key used to sign the PQC handshake transcript. Unset = ML-DSA signing disabled."""
+
+ENV_HANDSHAKE_TRUSTED_KEY_ED25519: str = "STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_ED25519"
+"""Client-side: base64-encoded Ed25519 public key (32 raw bytes), pinned and verified against every handshake response."""
+
+ENV_HANDSHAKE_TRUSTED_KEY_MLDSA: str = "STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_MLDSA"
+"""Client-side: base64-encoded ML-DSA-65 public key, pinned and verified against every handshake response."""
+
+# Anti-replay (issue #100)
+ENV_ANTI_REPLAY_BACKEND: str = "STLS_ANTI_REPLAY_BACKEND"
+"""Anti-replay window backend: "memory" (default) | "redis" — same selection pattern as SESSION_CACHE_BACKEND."""
+
+ENV_ANTI_REPLAY_WINDOW_SIZE: str = "STLS_ANTI_REPLAY_WINDOW_SIZE"
+"""Width of the sliding anti-replay window (how many of the most recent sequence numbers are tracked per session+direction). Default: 256."""
+
+ENV_ANTI_REPLAY_REQUIRED: str = "STLS_ANTI_REPLAY_REQUIRED"
+"""If "true", an envelope with no sequence number (protocol 1.0 peer) is REJECTED instead of silently skipping the anti-replay check. Default: "false", same rollout posture as ENV_HANDSHAKE_IDENTITY_REQUIRED."""
 
 
 # ---------------------------------------------------------------------------

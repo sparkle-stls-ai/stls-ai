@@ -46,6 +46,21 @@ Guarantees (inherited from the standard handshake + quantum-safety):
   - ML-KEM-768: resistant to Shor's algorithm (NIST Level 3)
   - X25519: fallback should ML-KEM ever have an unknown vulnerability
   - nonce as HKDF salt: freshness guaranteed for every session
+
+Issues #99/#106 — what the proof above DOESN'T cover:
+  compute_handshake_proof() is keyed from the session_key itself, which
+  an active two-sided MITM derives honestly on BOTH legs it runs (one
+  toward the real client, one toward the real server) — it proves
+  mutual possession of a key, not WHICH party the client is really
+  talking to. perform_pqc_handshake() additionally negotiates a
+  protocol version (request.supported_protocols, issue #106) and, if
+  identity_signer is configured (issue #99 — see
+  stls_core_handshake_identity.py), signs the response's transcript
+  with a long-term identity key. The client verifies that signature via
+  verify_pqc_handshake_identity() in perform_pqc_client_handshake()
+  (stls_core_client_handshake.py) — THAT is what actually closes the
+  MITM gap; the HMAC proof above still only protects against passive
+  tampering, exactly as before.
 """
 
 from __future__ import annotations
@@ -55,12 +70,20 @@ import hmac as _hmac
 import logging
 import os
 import uuid
+from typing import Optional
 
 from pydantic import BaseModel, Field
 
-from .stls_core_constants import STLS_VERSION, HANDSHAKE_PQC_PATH
+from .stls_core_constants import STLS_VERSION, SUPPORTED_PROTOCOL_VERSIONS, STLS_VERSION_2_0, HANDSHAKE_PQC_PATH
 from .stls_core_crypto import compute_handshake_proof
 from .stls_core_session import SessionCacheBase
+from .stls_core_handshake_identity import (
+    HandshakeIdentitySigner,
+    HandshakeIdentityVerifier,
+    StaticPinnedKeySigner,
+    build_handshake_identity_transcript,
+    handshake_identity_required,
+)
 from .providers.stls_core_providers_pqc import (
     mlkem_decap,
     mlkem_encap,
@@ -93,7 +116,19 @@ class PQCHandshakeRequest(BaseModel):
     nonce: str = Field(..., description="32 random bytes base64 — single-use")
     x25519_public_key: str = Field(..., description="Client X25519 pubkey, 32 bytes base64")
     mlkem_public_key: str = Field(..., description="Client ML-KEM-768 pubkey, base64")
-    protocol: str = Field(default=STLS_VERSION)
+    protocol: str = Field(
+        default=STLS_VERSION,
+        description="Legacy single-version field, kept for older clients. "
+                    "Ignored by a server new enough to read supported_protocols.",
+    )
+    supported_protocols: Optional[list[str]] = Field(
+        default=None,
+        description="All protocol versions this client can speak (issue #106); "
+                    "the server negotiates the highest one both sides support. "
+                    "None (field absent) means an old client that predates "
+                    "#106 — treated as supporting ONLY `protocol` above, "
+                    "never defaulted to this build's full capability list.",
+    )
 
     @classmethod
     def generate(
@@ -117,6 +152,7 @@ class PQCHandshakeRequest(BaseModel):
             nonce=base64.b64encode(os.urandom(32)).decode("utf-8"),
             x25519_public_key=base64.b64encode(x25519_public_key_bytes).decode("utf-8"),
             mlkem_public_key=base64.b64encode(mlkem_public_key_bytes).decode("utf-8"),
+            supported_protocols=list(SUPPORTED_PROTOCOL_VERSIONS),
         )
 
 
@@ -133,10 +169,19 @@ class PQCHandshakeResponse(BaseModel):
                                   (see compute_handshake_proof(), issue #36).
         server_x25519_public_key: Server's X25519 pubkey (32 bytes, base64).
         mlkem_ciphertext:         ML-KEM-768 ciphertext (base64).
-        protocol:                 STLS protocol version.
+        protocol:                 Negotiated STLS protocol version (issue #106) —
+                                  the highest version both client and server
+                                  declared support for, NOT simply echoed back.
         encryption:               Encryption algorithm.
         hmac:                     HMAC algorithm.
         key_derivation:           Key derivation scheme.
+        identity_signatures:      Long-term identity signature(s) over this
+                                  response's transcript (issue #99), base64
+                                  per algorithm (e.g. {"ed25519": "...",
+                                  "mldsa65": "..."}). Empty if the server has
+                                  no signing key configured — see
+                                  STLS_HANDSHAKE_IDENTITY_REQUIRED for whether
+                                  that's acceptable to the client.
     """
     session_id: str
     kid: str
@@ -147,6 +192,7 @@ class PQCHandshakeResponse(BaseModel):
     encryption: str = Field(default="AES-256-GCM")
     hmac: str = Field(default="HMAC-SHA256")
     key_derivation: str = Field(default="HKDF-SHA256+X25519+ML-KEM-768")
+    identity_signatures: dict[str, str] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -174,9 +220,20 @@ class PQCHandshakeError(Exception):
 async def perform_pqc_handshake(
     request: PQCHandshakeRequest,
     session_cache: SessionCacheBase,
+    identity_signer: Optional[HandshakeIdentitySigner] = None,
 ) -> PQCHandshakeResponse:
     """
     Runs the server side of the PQC handshake.
+
+    identity_signer: issue #99 — signs the response's transcript with a
+        long-term identity key. None (default) reads
+        StaticPinnedKeySigner.from_env() — if neither signing-key env
+        var is set, that resolves to None too, and no signature is
+        added unless STLS_HANDSHAKE_IDENTITY_REQUIRED=true, in which
+        case the handshake is refused instead of proceeding
+        unauthenticated. Resolved HERE rather than by every caller
+        (stls-mcp's and stls-a2a's PQC handshake route handlers), so
+        neither needs to change to pick up the new env vars.
 
     Unlike perform_handshake(), this does not require a key_session_provider
     because the session_key is derived locally via the KEM — no external
@@ -206,6 +263,8 @@ async def perform_pqc_handshake(
     Raises:
         PQCHandshakeError: If the pubkeys are malformed or a KEM operation fails.
     """
+    if identity_signer is None:
+        identity_signer = StaticPinnedKeySigner.from_env()
 
     # ── 1. Decode and validate input ──────────────────────────────────────────
     try:
@@ -241,6 +300,35 @@ async def perform_pqc_handshake(
         raise PQCHandshakeError(
             f"mlkem_public_key is not valid base64: {exc}", code=-32600
         ) from exc
+
+    # ── 1b. Negotiate the protocol version (issue #106) ───────────────────────
+    # supported_protocols absent (None) means an old, pre-#106 client — treat
+    # it as supporting ONLY its legacy `protocol` value, never silently
+    # upgraded to this build's full capability list.
+    client_versions = request.supported_protocols if request.supported_protocols is not None else [request.protocol]
+    negotiated_protocol = None
+    for candidate in reversed(SUPPORTED_PROTOCOL_VERSIONS):  # highest first
+        if candidate in client_versions:
+            negotiated_protocol = candidate
+            break
+    if negotiated_protocol is None:
+        raise PQCHandshakeError(
+            f"No protocol version in common: client supports {client_versions}, "
+            f"server supports {list(SUPPORTED_PROTOCOL_VERSIONS)}",
+            code=-32600,
+        )
+    if handshake_identity_required() and negotiated_protocol != STLS_VERSION_2_0:
+        raise PQCHandshakeError(
+            f"STLS_HANDSHAKE_IDENTITY_REQUIRED is set but negotiated protocol "
+            f"is {negotiated_protocol!r} (client supports {client_versions}) — "
+            f"refusing to fall back to the unauthenticated {STLS_VERSION!r} scheme",
+            code=-32600,
+        )
+    if handshake_identity_required() and identity_signer is None:
+        raise PQCHandshakeError(
+            "STLS_HANDSHAKE_IDENTITY_REQUIRED is set but no identity_signer "
+            "is configured on this server",
+        )
 
     session_id = str(uuid.uuid4())
     kid = str(uuid.uuid4())   # PQC kid = fresh UUID, distinct for every session
@@ -291,6 +379,7 @@ async def perform_pqc_handshake(
         proof="",
         server_x25519_public_key=base64.b64encode(server_x25519_pub).decode("utf-8"),
         mlkem_ciphertext=base64.b64encode(mlkem_ciphertext).decode("utf-8"),
+        protocol=negotiated_protocol,
     )
     proof_bytes = compute_handshake_proof(
         session_key,
@@ -299,6 +388,24 @@ async def perform_pqc_handshake(
         nonce,
     )
     response.proof = base64.b64encode(proof_bytes).decode("utf-8")
+
+    # ── 6b. Long-term identity signature (issue #99) ──────────────────────────
+    # Covers the KEM output (server_x25519_pub, mlkem_ciphertext) too, unlike
+    # the HMAC proof above — see build_handshake_identity_transcript()'s own
+    # docstring for why that's required to actually defeat a two-sided MITM.
+    if identity_signer is not None:
+        transcript = build_handshake_identity_transcript(
+            session_id=response.session_id,
+            kid=response.kid,
+            protocol=response.protocol,
+            encryption=response.encryption,
+            hmac_algorithm=response.hmac,
+            key_derivation=response.key_derivation,
+            nonce=nonce,
+            server_x25519_public_key=server_x25519_pub,
+            mlkem_ciphertext=mlkem_ciphertext,
+        )
+        response.identity_signatures = identity_signer.sign(transcript)
 
     # ── 7. Register the session in the cache ──────────────────────────────────
     try:
@@ -401,3 +508,58 @@ def verify_pqc_handshake_proof(
     )
     received = base64.b64decode(response.proof)
     return _hmac.compare_digest(expected, received)
+
+
+def verify_pqc_handshake_identity(
+    response: PQCHandshakeResponse,
+    nonce: str,
+    identity_verifier: Optional[HandshakeIdentityVerifier],
+) -> bool:
+    """
+    Verifies, on the client side, the server's long-term identity
+    signature over this response (issue #99) — closes the active-MITM
+    gap verify_pqc_handshake_proof() cannot close (see that function's
+    and build_handshake_identity_transcript()'s docstrings for why).
+
+    Unlike verify_pqc_handshake_proof(), this ALSO covers
+    server_x25519_public_key and mlkem_ciphertext — required for the
+    signature to mean anything against a two-sided MITM.
+
+    Args:
+        response:          PQCHandshakeResponse received from the server.
+        nonce:             Nonce sent in the PQCHandshakeRequest (base64).
+        identity_verifier: None if this client has no trusted key
+                            configured — see handshake_identity_required()
+                            for the fail-open/fail-closed policy that
+                            governs whether that's acceptable to the caller.
+
+    Returns:
+        True if identity_verifier is None (nothing configured to check
+        against — caller decides via handshake_identity_required()
+        whether that's acceptable) or if every signature it requires
+        verifies. False if a verifier is configured and verification
+        fails, or if the response negotiated a protocol below 2.0 while
+        a verifier IS configured (a verifier being configured at all
+        means this client wants the authenticated scheme — a server
+        that negotiated the old one anyway is treated as suspicious,
+        not merely old).
+    """
+    if identity_verifier is None:
+        return True
+    if response.protocol != STLS_VERSION_2_0:
+        return False
+    nonce_bytes = base64.b64decode(nonce)
+    server_x25519_pub = base64.b64decode(response.server_x25519_public_key)
+    mlkem_ct = base64.b64decode(response.mlkem_ciphertext)
+    transcript = build_handshake_identity_transcript(
+        session_id=response.session_id,
+        kid=response.kid,
+        protocol=response.protocol,
+        encryption=response.encryption,
+        hmac_algorithm=response.hmac,
+        key_derivation=response.key_derivation,
+        nonce=nonce_bytes,
+        server_x25519_public_key=server_x25519_pub,
+        mlkem_ciphertext=mlkem_ct,
+    )
+    return identity_verifier.verify(transcript, response.identity_signatures)

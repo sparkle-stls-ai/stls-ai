@@ -2057,8 +2057,10 @@ async def create_pqc_a2a_transport(
         SecureA2ATransportAdapter ready for send_secure_message/stream_secure_message.
 
     Raises:
-        RuntimeError: If the handshake fails, the proof is invalid,
-                      or liboqs isn't installed/compatible.
+        RuntimeError: If the handshake fails, the proof is invalid, the
+                      server's long-term identity signature is missing or
+                      invalid (issue #99 — see below), or liboqs isn't
+                      installed/compatible.
     """
     import base64
 
@@ -2068,12 +2070,22 @@ async def create_pqc_a2a_transport(
             PQCHandshakeResponse,
             KeyProviderClientPQC,
             verify_pqc_handshake_proof,
+            verify_pqc_handshake_identity,
         )
+        from stls_core.stls_core_handshake_identity import StaticPinnedKeyVerifier, handshake_identity_required
     except ImportError as exc:
         raise RuntimeError(
             f"create_pqc_a2a_transport requires liboqs-python: {exc}. "
             "Install with: uv pip install -e '.[pqc]'"
         ) from exc
+
+    # Issue #99: this function used to re-implement the whole handshake
+    # independently of perform_pqc_client_handshake()
+    # (stls_core_client_handshake.py) — the path ContextualSecureRemoteA2aAgent/
+    # SecureSessionManager actually use. Resolving the env default HERE too
+    # (same None-means-env-default convention) means neither of those two
+    # callers needs to change to pick up server-identity verification.
+    identity_verifier = StaticPinnedKeyVerifier.from_env()
 
     # 1. Generates the X25519 + ML-KEM-768 keypair client-side
     pqc_client = KeyProviderClientPQC()
@@ -2143,6 +2155,22 @@ async def create_pqc_a2a_transport(
             "PQC proof of possession invalid — "
             "the server didn't derive the same session_key. "
             "Possible attack or misconfiguration."
+        )
+
+    # 4b. Verifies the server's long-term identity signature (issue #99).
+    #     The HMAC proof above only shows the server derived the SAME
+    #     session_key — it says nothing about WHICH server. A two-sided
+    #     MITM can splice its own fresh KEM material into an otherwise
+    #     validly-signed response; identity_verifier catches that.
+    if not verify_pqc_handshake_identity(response, nonce, identity_verifier):
+        raise RuntimeError(
+            "Server's long-term identity signature is missing or invalid "
+            "— possible active MITM. Handshake rejected for safety."
+        )
+    if identity_verifier is None and handshake_identity_required():
+        raise RuntimeError(
+            "STLS_HANDSHAKE_IDENTITY_REQUIRED is set but this client has "
+            "no trusted key configured (STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_*)"
         )
 
     logger.info(
