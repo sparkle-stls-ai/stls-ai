@@ -666,6 +666,31 @@ async def my_handler(request):
     return AgentResponse(result=result, id=request.id)
 ```
 
+#### Optional: handshake identity, version negotiation & anti-replay (issues #99, #106, #100)
+
+Three independently opt-in hardenings of the PQC handshake and the encrypted traffic that
+follows it, all disabled by default — see `stls-core`'s own README for the full design
+rationale (why the identity signature must cover the KEM output fields, and why anti-replay
+tracks the envelope's existing IV rather than a new sequence number).
+
+```python
+from stls_core import AntiReplayWindowFactory
+from stls_a2a import create_secure_a2a_endpoint
+
+create_secure_a2a_endpoint(
+    app=app, agent=agent, key_session_provider=provider,
+    anti_replay=AntiReplayWindowFactory.build(),   # None (default) = disabled
+)
+```
+
+Handshake identity signing/verification needs no parameter here — `perform_pqc_handshake()`/
+`create_pqc_a2a_transport()` resolve it internally from
+`STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_*`/`STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_*` (unset on either
+side = disabled on that side), same `None`-means-env-default convention already used elsewhere
+in this package. This also protects `ContextualSecureRemoteA2aAgent`/`SecureSessionManager` and
+`sofia-client-secure`'s `secure_transport.py`, both of which go through
+`create_pqc_a2a_transport()` rather than `stls-core`'s `perform_pqc_client_handshake()` directly.
+
 ### Creating a Secure Card
 
 Agent cards are generated automatically by `create_secure_a2a_endpoint` using `to_a2a(...)`. You can also build a card explicitly:

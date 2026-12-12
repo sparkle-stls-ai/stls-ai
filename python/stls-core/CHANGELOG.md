@@ -7,6 +7,70 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.16] — 2026-12-12
+
+### Added
+- `stls_core_handshake_identity.py` (issues #99, #106) — long-term
+  handshake identity + protocol version negotiation, closing a gap the
+  existing HMAC proof can't: it only shows the client and server
+  derived the SAME session key, not WHICH server, so a two-sided MITM
+  running its own honest KEM exchange independently with each real peer
+  is otherwise undetectable.
+  - `PQCHandshakeRequest.supported_protocols` (issue #106): the server
+    negotiates the highest common version with `SUPPORTED_PROTOCOL_VERSIONS
+    = ("1.0", "2.0")`, failing closed (`PQCHandshakeError`) on no
+    overlap. A pre-#106 client that never sends this field is treated
+    as supporting only its legacy `protocol` value, never silently
+    upgraded.
+  - Hybrid Ed25519 + ML-DSA-65 signature over the handshake transcript
+    (`build_handshake_identity_transcript()`), which — unlike the HMAC
+    proof — covers `server_x25519_public_key`/`mlkem_ciphertext` too:
+    required to defeat a splice attack where an attacker relays a
+    genuinely-signed response from an unrelated exchange with its own
+    freshly-generated KEM material spliced in. `HandshakeIdentitySigner`/
+    `HandshakeIdentityVerifier` are pluggable (same shape as
+    `KeySessionProvider`); the default `StaticPinnedKeySigner`/
+    `StaticPinnedKeyVerifier` use static pinned keys (SSH host-key-
+    pinning spirit) since `stls-core` cannot depend on `stls-identity`'s
+    trust registry without a dependency cycle.
+  - `perform_pqc_handshake()`/`perform_pqc_client_handshake()` both
+    resolve `identity_signer`/`identity_verifier` internally from
+    `STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_*`/
+    `STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_*` when not passed explicitly —
+    `stls-mcp`'s and `stls-a2a`'s existing call sites need no changes.
+    `STLS_HANDSHAKE_IDENTITY_REQUIRED=true` makes a missing/invalid
+    signature fail the handshake outright. Disabled by default — zero
+    behavior change until configured.
+- `stls_core_anti_replay.py` (issue #100) — `AntiReplayWindowBase`/
+  `InMemoryAntiReplayWindow`/`RedisAntiReplayWindow`/
+  `AntiReplayWindowFactory`: rejects a post-handshake encrypted message
+  whose IV has already been seen, within a bounded time window, for the
+  same `session_id`. Deliberately tracks the IV every `encrypt()` call
+  already generates (96 random bits, already required to be fresh per
+  message for AES-GCM's own security) rather than adding a new
+  sequence-number field — a cross-replica-coordinated counter would be
+  needed otherwise, since a `StlsTransport` can be reconstituted from
+  shared derived keys on more than one server replica (issue #20), and
+  two replicas independently incrementing their own local counter could
+  both assign the same sequence number to two distinct legitimate
+  messages. No envelope or `StlsTransport` changes. `RedisAntiReplayWindow`
+  uses `redis.asyncio` and a single atomic `SET NX EX` round trip.
+  Disabled by default — a caller must explicitly pass
+  `AntiReplayWindowFactory.build()` as `anti_replay=` to `stls-mcp`'s/
+  `stls-a2a`'s middleware constructors to enable it.
+
+### Fixed
+- `create_pqc_a2a_transport()` (`stls-a2a`'s `stls_a2a_integration.py`)
+  re-implements the PQC client handshake independently of
+  `perform_pqc_client_handshake()` rather than calling it — this is the
+  path `ContextualSecureRemoteA2aAgent`/`SecureSessionManager` and
+  `sofia-client-secure`'s `secure_transport.py` actually use. It now
+  gets the same identity-verification treatment described above (fixed
+  in `stls-a2a`, listed here since the underlying primitives are
+  `stls-core`'s).
+
+---
+
 ## [0.1.15] — 2026-12-12
 
 ### Added

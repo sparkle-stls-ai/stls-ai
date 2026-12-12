@@ -121,10 +121,10 @@ stls-ai/
 
 | Package | Language | Version | What it provides |
 |---|---|---|---|
-| [`stls-core`](python/stls-core) | Python ≥3.12 | 0.1.15 | Protocol-agnostic crypto, session cache, handshake, key providers, API-key auth. The common foundation. |
+| [`stls-core`](python/stls-core) | Python ≥3.12 | 0.1.16 | Protocol-agnostic crypto, session cache, handshake (incl. optional long-term identity signature + version negotiation, issues #99/#106), anti-replay window (issue #100), key providers, API-key auth. The common foundation. |
 | [`stls-identity`](python/stls-identity) | Python ≥3.12 | 0.1.13 | DID documents, Identity/Operational Verifiable Credentials, delegation, revocation, Trust Anchor Registry, Sentinel verifier, per-agent key rotation. |
-| [`stls-a2a`](python/stls-a2a) | Python ≥3.12 | 0.1.24 | Secure A2A transport, task lifecycle, agent cards, agent registry, optional DID/VC identity-presentation hook. Framework adapters (Google ADK, LangChain, LangGraph, Semantic Kernel) are optional extras, not installed by default. |
-| [`stls-mcp`](python/stls-mcp) | Python ≥3.12 | 0.1.14 | Encrypted MCP endpoint (`/mcp-stls`) alongside a 100%-standard MCP endpoint (`/mcp`), built on the official MCP SDK; optional DID/VC identity-presentation hook. |
+| [`stls-a2a`](python/stls-a2a) | Python ≥3.12 | 0.1.24 | Secure A2A transport, task lifecycle (default atomic idempotency, issue #104), agent cards, agent registry, optional DID/VC identity-presentation hook, optional anti-replay window. Framework adapters (Google ADK, LangChain, LangGraph, Semantic Kernel) are optional extras, not installed by default. |
+| [`stls-mcp`](python/stls-mcp) | Python ≥3.12 | 0.1.15 | Encrypted MCP endpoint (`/mcp-stls`) alongside a 100%-standard MCP endpoint (`/mcp`), built on the official MCP SDK; optional DID/VC identity-presentation hook, optional anti-replay window. |
 | [`stls-core`](node/stls-core) | Node.js ≥20 / TS | 0.1.15 | TypeScript port of `python/stls-core` — bit-compatible wire format, cross-language tested. |
 | [`stls-identity`](node/stls-identity) | Node.js ≥20 / TS | 0.1.13 | TypeScript port of `python/stls-identity` — same DID/VC wire format, cross-language tested. |
 | [`stls-mcp`](node/stls-mcp) | Node.js ≥20 / TS | 0.1.14 | TypeScript port of `python/stls-mcp` — same dual-endpoint design, verified against the Python server/client. |
@@ -142,6 +142,18 @@ system.
   nonce, keyed by a dedicated derived proof key and binding the
   session ID, key ID, protocol and declared algorithms too — not just
   the nonce (`/stls/handshake`, `/stls/pqc/handshake`).
+- **Optional long-term handshake identity + protocol version
+  negotiation** (issues #99, #106): a hybrid Ed25519 + ML-DSA-65
+  signature over the PQC handshake transcript, closing a gap the proof
+  above can't — it only shows mutual possession of a key, not WHICH
+  server, so a two-sided MITM running its own honest KEM exchange with
+  each real peer independently is otherwise undetectable. Disabled by
+  default; opt-in per side via pinned keys.
+- **Optional anti-replay window** (issue #100): rejects a post-handshake
+  message whose IV has already been seen for the same session, within
+  a configurable window — no wire-format change, tracks the IV every
+  encryption already generates rather than a new sequence number.
+  Disabled by default.
 - **Quantum-safe key providers**, interchangeable behind one interface:
   `base` (fixed key, dev/test), `pqc` (hybrid X25519 + ML-KEM-768,
   software-only, redistributable), `arqit_py` (Arqit SKA-Platform™,

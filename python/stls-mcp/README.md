@@ -351,6 +351,32 @@ never part of the check, only the tool author's own key names are. `require_scop
 closed (`ScopeMismatchError`, a `PermissionError` subclass) whenever there's no verified
 identity, no delegated scope, or a mismatched parameter.
 
+### Optional: handshake identity, version negotiation & anti-replay (issues #99, #106, #100)
+
+Three independently opt-in hardenings, all disabled by default — see
+`stls-core`'s own README for the full design rationale (why the identity
+signature must cover the KEM output fields, and why anti-replay tracks
+the envelope's existing IV rather than a new sequence number). Here's
+just how to turn them on for `create_secure_mcp_app()`:
+
+```python
+from stls_core import AntiReplayWindowFactory
+from stls_mcp import create_secure_mcp_app
+
+app = create_secure_mcp_app(
+    mcp, provider,
+    anti_replay=AntiReplayWindowFactory.build(),   # None (default) = disabled
+)
+```
+
+Handshake identity signing/verification needs no parameter here at all
+— `perform_pqc_handshake()`/`perform_pqc_client_handshake()` resolve it
+internally from `STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_*`/
+`STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_*` (unset on either side = disabled
+on that side), the same `None`-means-env-default convention `stls-mcp`
+already relies on elsewhere, so `create_secure_mcp_app()`'s own call
+into those functions needs no changes to pick it up.
+
 ## Quick usage
 
 ### Server
