@@ -231,6 +231,44 @@ The Gradle toolchain is pinned to Java 17 and auto-downloads one via
 the Foojay resolver if your machine doesn't have it locally (see
 `settings.gradle.kts`).
 
+## Distributing a build (issue #95)
+
+This package is **not published to Maven Central or GitHub Packages**
+(see issue #95: verifying the `ai.stls` namespace there needs a DNS
+TXT record on `stls.ai`, and nobody on this project currently has DNS
+access to that domain — not a technical blocker, a decided scope cut).
+`group = "ai.stls"` above stays as-is regardless; it's only Maven
+Central/npm/PyPI-style *publishing* that's out of scope, not the
+coordinates themselves — the composite-build wiring every sample here
+already uses (`includeBuild("../../../java/stls-core")`) doesn't need
+either.
+
+Two ways to get a usable jar out of this package for somewhere that
+composite-build wiring doesn't reach:
+
+- **Plain jar files**, for manually copying wherever they're needed:
+  ```bash
+  cd java/stls-core
+  ./gradlew build
+  ```
+  Produces `build/libs/stls-core-<version>.jar` (plus
+  `-sources.jar`/`-javadoc.jar`, from `withSourcesJar()`/
+  `withJavadocJar()` above) — ordinary build outputs, nothing
+  publish-specific about them.
+- **A local Maven repository**, for another Gradle/Maven project on
+  the same machine to depend on as `ai.stls:stls-core:<version>`
+  without any `includeBuild`/`file:` path wiring of its own:
+  ```bash
+  cd java/stls-core
+  ./gradlew publishToMavenLocal
+  ```
+  Installs the same three jars plus the generated POM into
+  `~/.m2/repository/ai/stls/stls-core/<version>/` — the
+  `publishing { ... from(components["java"]) }` block below already
+  supports this target; it's the exact same wiring a real Maven
+  Central publish would reuse, just pointed at the local repository
+  instead.
+
 ## Versioning
 
 This package's version tracks
