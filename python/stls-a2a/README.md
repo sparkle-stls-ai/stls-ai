@@ -190,6 +190,8 @@ Task store backend selection is controlled with environment variables:
 
 When `redis` is used, expiration is delegated to Redis TTL (`EXPIRE`) and cleanup scheduling becomes a no-op by design.
 
+**`taskId` idempotency (issue #104) — on by default, no opt-in needed.** `SecureA2ATransportAdapter.send_secure_message()`/`stream_secure_message()` generate a `taskId` once per call, before the message is encrypted, if the caller didn't already set one in `params`. Because `request_with_retry`/`send_with_retry`/`stream_with_retry` (see `stls_core`) resend the identical encrypted payload on a transient 502/503/504, every retry of one call now carries that SAME `taskId` — the server (`messages/send`'s `_handle_messages_send`, and both SSE entry points) resolves it via `TaskStoreBase.get_or_create()`, an atomic check-and-create, and returns the already-processed Task's result instead of re-running the agent. A caller-supplied `taskId` is always respected as-is; two calls with different (or no) `taskId` are always treated as distinct operations. This only protects calls that create a Task (`messages/send`, `messages/sendStream`) — methods that reference an existing one (`tasks/get`, `tasks/cancel`, `tasks/subscribe`) never had this ambiguity. `stls-mcp` tool calls have no equivalent mechanism yet — MCP's protocol has no built-in concept like A2A's `taskId`.
+
 ### 4b. Authorization, Cache, and Registry Layer
 
 Components (re-exported from `stls_core.auth`, except `AgentRegistry` which remains A2A-specific):

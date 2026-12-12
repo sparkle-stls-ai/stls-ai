@@ -7,6 +7,46 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.24] — 2026-12-12
+
+### Added
+- `TaskStoreBase.get_or_create()` (issue #104): atomically returns the
+  existing Task for a given `task_id` if one is already present,
+  otherwise creates and persists a fresh one — closes the TOCTOU gap a
+  plain `get()` then `create()` had, where two concurrent retries
+  carrying the same `taskId` could both see "absent" and both create
+  (and reprocess) their own Task. Implemented on `TaskStore`
+  (in-memory, under its existing lock) and `RedisTaskStore` (new
+  `_LUA_CREATE_IF_ABSENT` script: one atomic GET-then-SET).
+
+### Fixed
+- `SecureA2ATransportAdapter` now generates a `taskId` once per logical
+  `messages/send`/`messages/sendStream` call, before the message is
+  ever encrypted, if the caller didn't supply one — not left to the
+  server to mint fresh on every individual HTTP attempt. Since
+  `request_with_retry`/`send_with_retry`/`stream_with_retry` resend
+  the SAME already-encrypted payload on 502/503/504, every retry of
+  one call now carries the identical `taskId`, so the server's (now
+  atomic, now DEFAULT rather than caller-opt-in) idempotency check
+  recognizes a retry instead of creating a second Task for it.
+  `_handle_messages_send` (non-stream) and both SSE entry points
+  (`process_plain_stream`/`process_secure_stream`) now use
+  `get_or_create()`; the stream paths delegate an idempotent hit to
+  the existing `_stream_task_subscribe()` (attach/terminal-replay)
+  instead of re-invoking the adapter. A caller-supplied `taskId` is
+  always left untouched; nothing is invented for methods that
+  reference an existing Task (`tasks/get`, `tasks/cancel`, ...).
+
+### Not in scope (tracked separately)
+- `stls-mcp` has no equivalent idempotency-key mechanism for tool
+  calls — MCP's protocol has no built-in concept like A2A's `taskId`;
+  designing one is real, separate work (see issue #104's own body) and
+  isn't blocked by this change.
+- `node/stls-a2a` doesn't exist, so there's no Node parity check to do
+  for this issue.
+
+---
+
 ## [0.1.23] — 2026-12-12
 
 ### Fixed

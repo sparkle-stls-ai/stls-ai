@@ -55,6 +55,60 @@ async def test_get_roundtrips_a_created_task(store: TaskStore):
     assert fetched is created
 
 
+# ── get_or_create (issue #104) ──────────────────────────────────────────────
+
+async def test_get_or_create_without_task_id_always_creates(store: TaskStore):
+    task, created = await store.get_or_create(context_id="ctx-1")
+    assert created is True
+    assert task.contextId == "ctx-1"
+    # A second call with no task_id has nothing to deduplicate against —
+    # same as create(), it always makes a fresh Task.
+    task2, created2 = await store.get_or_create(context_id="ctx-1")
+    assert created2 is True
+    assert task2.taskId != task.taskId
+
+
+async def test_get_or_create_with_new_task_id_creates_it(store: TaskStore):
+    task, created = await store.get_or_create(context_id="ctx-1", task_id="task-1")
+    assert created is True
+    assert task.taskId == "task-1"
+    assert task.contextId == "ctx-1"
+
+
+async def test_get_or_create_with_existing_task_id_is_idempotent(store: TaskStore):
+    first, created = await store.get_or_create(context_id="ctx-1", task_id="task-1")
+    assert created is True
+
+    second, created2 = await store.get_or_create(context_id="ctx-2", task_id="task-1")
+    # Idempotent hit: returns the ORIGINAL task unchanged — a retry's own
+    # (possibly different) context_id must not overwrite it.
+    assert created2 is False
+    assert second is first
+    assert second.contextId == "ctx-1"
+
+
+async def test_get_or_create_concurrent_same_task_id_only_one_creates():
+    """
+    Two concurrent get_or_create() calls with the SAME task_id — simulating
+    a client's retry racing the original (slow) attempt — must not both
+    see "absent": exactly one creates, the other gets an idempotent hit on
+    it. This is the actual #104 TOCTOU guarantee a separate get()-then-
+    create() didn't have.
+    """
+    import asyncio
+
+    store = TaskStore()
+    results = await asyncio.gather(
+        store.get_or_create(context_id="ctx-1", task_id="task-1"),
+        store.get_or_create(context_id="ctx-1", task_id="task-1"),
+    )
+    created_flags = [created for _task, created in results]
+    assert created_flags.count(True) == 1
+    assert created_flags.count(False) == 1
+    # Both calls resolved to the SAME Task object, not two independent ones.
+    assert results[0][0] is results[1][0]
+
+
 async def test_get_unknown_task_returns_none(store: TaskStore):
     assert await store.get("does-not-exist") is None
 

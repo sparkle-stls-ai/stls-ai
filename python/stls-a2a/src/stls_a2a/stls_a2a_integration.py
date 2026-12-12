@@ -99,6 +99,20 @@ SSE_SUBSCRIBE_METHODS: frozenset[str] = frozenset({
 CANONICAL_SEND_METHOD = "messages/sendStream"
 """Canonical name that SSE_SEND_METHODS aliases are normalized to."""
 
+TASK_CREATING_METHODS: frozenset[str] = frozenset({"messages/send", "message/send"}) | SSE_SEND_METHODS
+"""
+A2A methods whose call creates a new Task (as opposed to referencing an
+existing one, e.g. tasks/get, tasks/subscribe, tasks/cancel).
+
+Used by _ensure_task_id() (issue #104) to decide which calls need a
+client-generated taskId injected before encrypting, so that every retry
+of ONE such call (performed by request_with_retry/send_with_retry/
+stream_with_retry on the same already-encrypted payload) carries the
+SAME taskId — letting the server's now-default, now-atomic taskId
+idempotency (get_or_create() in TaskStoreBase) recognize a retry as the
+same logical operation instead of minting a second Task for it.
+"""
+
 
 class SessionExpiredError(Exception):
     """
@@ -419,6 +433,33 @@ class SecureA2ATransportAdapter:
         self._secure_url = _b if _b.endswith("/secure-a2a") else f"{_b}/secure-a2a"
         self._stream_url  = (f"{_b}/stream" if _b.endswith("/secure-a2a") else f"{_b}/secure-a2a/stream")
 
+    @staticmethod
+    def _ensure_task_id(params: Optional[Dict[str, Any]], effective_method: str) -> Optional[Dict[str, Any]]:
+        """
+        Issue #104: for a Task-creating method, makes sure params carries a
+        taskId BEFORE the message is ever encrypted — generated once, right
+        here, not left to the server to mint on each individual HTTP
+        attempt. The encrypted payload is built once per logical call and
+        resent unchanged by request_with_retry/send_with_retry on 502/503/
+        504 (see stls_core_http_retry.py), so baking the id in here means
+        every retry of THIS call carries the identical taskId, letting the
+        server's TaskStore.get_or_create() recognize a retry and return the
+        already-processed Task instead of creating (and re-executing) a
+        second one.
+
+        A caller-supplied taskId is always left untouched — this only fills
+        in the common case where the caller didn't think to set one.
+        Methods that reference an EXISTING task (tasks/get, tasks/cancel,
+        tasks/subscribe, ...) are untouched: inventing a taskId for those
+        would be meaningless, they're not in TASK_CREATING_METHODS.
+        """
+        if effective_method not in TASK_CREATING_METHODS:
+            return params
+        params = dict(params or {})
+        if not params.get("taskId"):
+            params["taskId"] = str(_uuid.uuid4())
+        return params
+
     def _encrypt_message(self, message: Dict[str, Any], effective_method: str) -> Dict[str, Any]:
         """
         Internal helper: builds and encrypts an A2AMessage.
@@ -427,7 +468,7 @@ class SecureA2ATransportAdapter:
         a2a_msg = A2AMessage(
             jsonrpc=message.get("jsonrpc", "2.0"),
             method=effective_method,
-            params=message.get("params"),
+            params=self._ensure_task_id(message.get("params"), effective_method),
             id=message.get("id"),
         )
         return self.transport.encrypt_message(a2a_msg)
@@ -1492,7 +1533,18 @@ class SecureA2AHTTPMiddleware:
             or params.get("message", {}).get("contextId")
             or None
         )
-        pre_task   = await task_store.create(context_id=context_id)
+        # Issue #104: atomic check-and-create, same taskId idempotency as
+        # the non-stream path (_handle_messages_send). A retry carrying the
+        # SAME client-supplied taskId as an earlier, ambiguously-failed
+        # attempt must attach to the existing Task instead of starting a
+        # second one — delegates to _stream_task_subscribe's own
+        # terminal-replay/poll-until-done logic rather than duplicating it.
+        client_task_id = params.get("taskId")
+        pre_task, created = await task_store.get_or_create(context_id=context_id, task_id=client_task_id)
+        if not created:
+            async for sse_line in self._stream_task_subscribe(params, _plain_event):
+                yield sse_line
+            return
         task_id    = pre_task.taskId
         context_id = pre_task.contextId
 
@@ -1787,7 +1839,18 @@ class SecureA2AHTTPMiddleware:
             or params.get("message", {}).get("contextId")
             or None
         )
-        pre_task   = await task_store.create(context_id=context_id)
+        # Issue #104: atomic check-and-create, same taskId idempotency as
+        # the non-stream path (_handle_messages_send). A retry carrying the
+        # SAME client-supplied taskId as an earlier, ambiguously-failed
+        # attempt must attach to the existing Task instead of starting a
+        # second one — delegates to _stream_task_subscribe's own
+        # terminal-replay/poll-until-done logic rather than duplicating it.
+        client_task_id = params.get("taskId")
+        pre_task, created = await task_store.get_or_create(context_id=context_id, task_id=client_task_id)
+        if not created:
+            async for sse_line in self._stream_task_subscribe(params, _encrypt_event):
+                yield sse_line
+            return
         task_id    = pre_task.taskId
         context_id = pre_task.contextId   # uses the contextId actually saved
 

@@ -229,6 +229,35 @@ class TaskStoreBase(ABC):
         ...
 
     @abstractmethod
+    async def get_or_create(
+        self,
+        context_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+    ) -> tuple[Task, bool]:
+        """
+        Atomically returns the existing Task for task_id if one is already
+        present, otherwise creates and persists a fresh one — in one step,
+        with no caller-visible gap between checking and creating.
+
+        Used for taskId idempotency (issue #104): a retry that supplies
+        the SAME task_id as the original (ambiguous) attempt must not be
+        able to race past a plain "get() returned None, so create()" check
+        and create two independent Tasks for one logical operation, the
+        same TOCTOU shape #103 fixed for the identity-challenge cache.
+
+        If task_id is None, behaves exactly like create(): always makes a
+        fresh Task with a generated id (there is nothing to deduplicate
+        against).
+
+        Returns:
+            (task, created) — created is True if this call just made the
+            Task, False if task_id already existed and was returned as-is
+            (the idempotent-hit case: the caller must NOT redo whatever
+            side effects creation normally triggers).
+        """
+        ...
+
+    @abstractmethod
     async def get(self, task_id: str) -> Optional[Task]:
         """Retrieves a Task by taskId. Returns None if it doesn't exist."""
         ...
@@ -382,6 +411,24 @@ class TaskStore(TaskStoreBase):
             self._tasks[task.taskId] = task
         return task
 
+    async def get_or_create(
+        self,
+        context_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+    ) -> tuple[Task, bool]:
+        async with self._get_lock():
+            if task_id:
+                existing = self._tasks.get(task_id)
+                if existing is not None:
+                    return existing, False
+            task = Task()
+            if context_id:
+                task.contextId = context_id
+            if task_id:
+                task.taskId = task_id
+            self._tasks[task.taskId] = task
+            return task, True
+
     async def get(self, task_id: str) -> Optional[Task]:
         return self._tasks.get(task_id)
 
@@ -530,6 +577,23 @@ else
 end
 """
 
+# Atomic "create only if absent" for taskId idempotency (issue #104).
+# KEYS[1] = task_key   ARGV[1] = new task JSON (used only if absent)
+# ARGV[2] = ttl seconds
+# Returns the EXISTING task JSON if the key was already present (the
+# idempotent-hit case — no write happens), or false if this call just
+# created it. GET-then-SET in one script closes the race a plain
+# get()-then-create() has: two concurrent retries with the same task_id
+# can't both see "absent" and both create their own Task.
+_LUA_CREATE_IF_ABSENT = """
+local existing = redis.call('GET', KEYS[1])
+if existing then
+    return existing
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return false
+"""
+
 
 class RedisTaskStore(TaskStoreBase):
     """
@@ -570,6 +634,7 @@ class RedisTaskStore(TaskStoreBase):
         self._script_append_art    = None
         self._script_update_status = None
         self._script_release_lock  = None
+        self._script_create_if_absent = None
 
     # ── Redis keys ──────────────────────────────────────────────────────
 
@@ -727,6 +792,37 @@ class RedisTaskStore(TaskStoreBase):
         await self._save(client, task)
         logger.debug(f"RedisTaskStore: Task {task.taskId} created")
         return task
+
+    async def get_or_create(
+        self,
+        context_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+    ) -> tuple[Task, bool]:
+        if not task_id:
+            return await self.create(context_id=context_id), True
+
+        task = Task(taskId=task_id)
+        if context_id:
+            task.contextId = context_id
+
+        client = await self._get_client()
+        if self._script_create_if_absent is None:
+            self._script_create_if_absent = client.register_script(_LUA_CREATE_IF_ABSENT)
+        existing_raw = await self._script_create_if_absent(
+            keys=[self._task_key(task_id)],
+            args=[self._serialize(task), str(self._ttl)],
+        )
+        if existing_raw:
+            logger.debug(f"RedisTaskStore: idempotent hit on existing taskId={task_id}")
+            return self._deserialize(existing_raw), False
+
+        # We just won the race for this task_id (the Lua script above
+        # already wrote the primary key) — _save() additionally writes the
+        # ctx/index secondary entries create() normally sets up. Its own
+        # SET of the primary key re-writes the same content, harmless.
+        await self._save(client, task)
+        logger.debug(f"RedisTaskStore: Task {task.taskId} created (get_or_create)")
+        return task, True
 
     async def get(self, task_id: str) -> Optional[Task]:
         client = await self._get_client()
