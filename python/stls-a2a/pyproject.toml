@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stls_a2a"
-version = "0.1.22"
+version = "0.1.23"
 description = "SDK for building Agentic A2A comunication using quantum-safe encrypted channels"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,7 +22,11 @@ dependencies = [
     # pairing with a pre-fix stls_core.
     # >=0.1.13: PendingChallengeCache (issue #103) — the bounded,
     # atomic-pop pending identity-challenge cache now imported here.
-    "stls_core>=0.1.13",
+    # >=0.1.15: PendingChallengeCacheFactory (issue #105) — Redis-backed
+    # multi-replica identity-challenge cache now imported here; also
+    # fixes a monotonic-vs-wall-clock mismatch in minted_at that only
+    # matters paired with a fixed stls_core.
+    "stls_core>=0.1.15",
     "fastapi>=0.129.0",
     "httpx>=0.28.1",
     # jwt==1.3.1 required by arqit-skaplatform-common and provisioning (JWT class).

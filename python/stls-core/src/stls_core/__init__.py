@@ -60,7 +60,13 @@ from .stls_core_client_handshake import (
     perform_client_handshake,
     perform_pqc_client_handshake,
 )
-from .stls_core_identity_challenge_cache import PendingChallengeCache
+from .stls_core_identity_challenge_cache import (
+    InMemoryPendingChallengeCache,
+    PendingChallengeCache,
+    PendingChallengeCacheBase,
+    PendingChallengeCacheFactory,
+    RedisPendingChallengeCache,
+)
 from .stls_core_session_establish import establish_session, resolve_transport
 from .stls_core_http_retry import request_with_retry, send_with_retry, stream_with_retry
 from .providers import (
@@ -105,7 +111,7 @@ from .auth import (
     hash_key,
 )
 
-__version__ = "0.1.13"
+__version__ = "0.1.15"
 
 __all__ = [
     # constants
@@ -141,8 +147,12 @@ __all__ = [
     "SessionCacheFactory",
     "InMemorySessionCache",
     "RedisSessionCache",
-    # identity-challenge cache (issue #103)
+    # identity-challenge cache (issue #103, Redis backend issue #105)
     "PendingChallengeCache",
+    "PendingChallengeCacheBase",
+    "PendingChallengeCacheFactory",
+    "InMemoryPendingChallengeCache",
+    "RedisPendingChallengeCache",
     # standard handshake
     "HandshakeRequest",
     "HandshakeResponse",

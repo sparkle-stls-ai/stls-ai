@@ -7,6 +7,64 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.15] — 2026-12-12
+
+### Added
+- `RedisPendingChallengeCache` (issue #105) — Redis-backed backend for
+  the pending identity-presentation challenge store, for multi-replica
+  server deployments: a challenge minted by one `stls-mcp`/`stls-a2a`
+  server replica is now visible to whichever replica handles the
+  client's retry, instead of only existing in the process that minted
+  it. `pop()` uses Redis `GETDEL` (atomic read+remove, closing #103's
+  TOCTOU race across replicas too, not just within one process);
+  `issue()` sets a native Redis TTL (an unanswered challenge expires on
+  its own); `restore_if_absent()` uses `SET NX` and restores only the
+  REMAINING TTL window (computed from the original `minted_at`), not a
+  fresh one. Optional encryption at rest via `STLS_CORE_ATREST_KEY`
+  (issue #20), same opt-in posture as `RedisSessionCache`/
+  `RedisArqitKeyStore`.
+
+### Fixed
+- `RedisPendingChallengeCache` now uses `redis.asyncio`, not the
+  synchronous `redis-py` client (found via external review before this
+  version ever shipped) — the synchronous client's `set()`/`getdel()`
+  calls are real blocking network I/O, and were being invoked
+  un-awaited from `stls-mcp`'s/`stls-a2a`'s `async def
+  _check_identity_async()`, blocking the whole event loop on every
+  identity-presentation check, not just the one in flight.
+  `PendingChallengeCacheBase.issue()`/`pop()`/`restore_if_absent()` are
+  now `async def` on both backends (`InMemoryPendingChallengeCache`
+  too, for interface uniformity — Python has no `await`-tolerant
+  syntax for mixing sync and async implementations of the same
+  interface). `PendingChallengeCacheBase.__len__` was dropped from the
+  ABC (no caller used it on the Redis backend; it remains a concrete,
+  synchronous convenience method on `InMemoryPendingChallengeCache`
+  only). The identical, pre-existing bug in `RedisSessionCache` is
+  tracked separately as issue #115 — deliberately not fixed here, to
+  keep this change contained.
+- `PendingChallengeCacheBase` (ABC) and `PendingChallengeCacheFactory`
+  (env-var-driven backend selection, `IDENTITY_CHALLENGE_CACHE_BACKEND`
+  — `memory` default | `redis`), mirroring `SessionCacheBase`/
+  `SessionCacheFactory`'s existing pattern. The previous concrete class
+  is renamed `InMemoryPendingChallengeCache`; `PendingChallengeCache`
+  stays exported as a backward-compatible alias of it — no change for
+  existing callers that keep using the memory backend.
+- New env vars (Redis backend only — unset, nothing changes):
+  `IDENTITY_CHALLENGE_CACHE_BACKEND`, `IDENTITY_CHALLENGE_CACHE_REDIS_URL`,
+  `IDENTITY_CHALLENGE_CACHE_REDIS_NAMESPACE`,
+  `STLS_IDENTITY_CHALLENGE_TTL_SECONDS` (fallback only; real callers pass
+  their own TTL constant explicitly).
+
+### Fixed
+- `stls-mcp`/`stls-a2a`'s identity-challenge `minted_at` now uses
+  `time.time()` instead of `time.monotonic()`. Harmless on the
+  in-memory backend (single process, any consistent clock works), but
+  would have silently broken freshness checking against the new Redis
+  backend — `time.monotonic()`'s origin is arbitrary per process, so a
+  value minted by one replica is meaningless when read back by another.
+
+---
+
 ## [0.1.14] — 2026-12-11
 
 ### Changed

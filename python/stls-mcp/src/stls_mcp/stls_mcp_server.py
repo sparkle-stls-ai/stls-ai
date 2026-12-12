@@ -44,7 +44,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
-from stls_core import HandshakeRequest, KeySessionProvider, SessionCache, SessionCacheBase, SessionCacheFactory, perform_handshake
+from stls_core import HandshakeRequest, KeySessionProvider, PendingChallengeCacheFactory, SessionCache, SessionCacheBase, SessionCacheFactory, perform_handshake
 from stls_core.stls_core_handshake import HandshakeError
 
 from .stls_mcp_constants import (
@@ -52,7 +52,7 @@ from .stls_mcp_constants import (
     MCP_STLS_PATH,
 )
 from .stls_mcp_middleware import StlsMcpMiddleware
-from .stls_mcp_auth import AuthConfig, wrap_with_auth
+from .stls_mcp_auth import _IDENTITY_CHALLENGE_TTL_SECONDS, AuthConfig, wrap_with_auth
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +115,7 @@ def create_secure_mcp_app(
     auth: AuthConfig | None = None,
     api_key_manager: Any | None = None,
     identity_verifier: Any | None = None,
+    identity_challenges: Any | None = None,
     enable_plain_endpoint: bool = True,
     enable_secure_endpoint: bool = True,
 ) -> Any:
@@ -182,6 +183,20 @@ def create_secure_mcp_app(
                               {plain_path} requests never carry — see
                               _AuthGateASGI._check_identity_async() in
                               stls_mcp_auth.py.
+        identity_challenges:   issue #105 — PendingChallengeCacheBase
+                              backing the check above, shared between
+                              both of this function's internal
+                              wrap_with_auth() calls (plain and STLS
+                              exposures) so a Redis-backed cache opens
+                              one connection, not two. If None (default),
+                              one is built via
+                              PendingChallengeCacheFactory.build()
+                              (in-process memory, unless
+                              IDENTITY_CHALLENGE_CACHE_BACKEND=redis) —
+                              only when identity_verifier is actually
+                              set, so a caller that never configures
+                              identity presentation never connects to
+                              Redis for this.
         enable_plain_endpoint:  If True (default), mounts {plain_path} as an
                               external exposure. Set False to expose this
                               server over the encrypted channel only.
@@ -236,6 +251,14 @@ def create_secure_mcp_app(
         )
 
     cache = session_cache or SessionCacheFactory.build()
+    # Issue #105: only built when identity_verifier is actually
+    # configured — a caller that never sets it never connects to Redis
+    # for this, same "zero behavior change when unused" posture as
+    # `cache` above.
+    challenges = identity_challenges if identity_challenges is not None else (
+        PendingChallengeCacheFactory.build(ttl_seconds=_IDENTITY_CHALLENGE_TTL_SECONDS)
+        if identity_verifier is not None else None
+    )
 
     # ── Standard app, generated and managed entirely by the official SDK ──────
     # Built unconditionally even with enable_plain_endpoint=False: with the
@@ -249,6 +272,7 @@ def create_secure_mcp_app(
     # are both None, wrap_with_auth returns the app unchanged — no overhead.
     guarded_plain_app = wrap_with_auth(
         plain_app, auth=auth, api_key_manager=api_key_manager, identity_verifier=identity_verifier,
+        identity_challenges=challenges,
     ) if enable_plain_endpoint else None
 
     # ── Routes: built dynamically based on the active provider and toggles ───
@@ -266,6 +290,7 @@ def create_secure_mcp_app(
         stls_app = StlsMcpMiddleware(plain_app, cache, stls_path=stls_path, plain_path=plain_path)
         guarded_stls_app = wrap_with_auth(
             stls_app, auth=auth, api_key_manager=api_key_manager, identity_verifier=identity_verifier,
+            identity_challenges=challenges,
         )
 
         # ── Standard STLS handshake endpoint (HMAC challenge/response) ────────

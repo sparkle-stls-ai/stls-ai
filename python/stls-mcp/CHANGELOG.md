@@ -7,6 +7,36 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.14] — 2026-12-12
+
+### Added
+- `create_secure_mcp_app()`/`wrap_with_auth()`/`_AuthGateASGI` all take
+  an optional `identity_challenges` (issue #105): lets a caller share
+  ONE `PendingChallengeCacheBase` instance across both of
+  `create_secure_mcp_app()`'s internal `wrap_with_auth()` calls (plain
+  and STLS exposures), instead of each opening its own separate Redis
+  connection when `IDENTITY_CHALLENGE_CACHE_BACKEND=redis`. `None`
+  (default) = unchanged: one is built automatically, only when
+  `identity_verifier` is actually configured.
+
+### Fixed
+- The identity-challenge `minted_at` now uses `time.time()` instead of
+  `time.monotonic()` (stls-core#105) — required for correct freshness
+  checking once `IDENTITY_CHALLENGE_CACHE_BACKEND=redis` is set, since
+  `time.monotonic()`'s origin is arbitrary per process. No behavior
+  change on the default in-memory backend.
+
+- All three `PendingChallengeCacheBase` calls in
+  `_check_identity_async()` are now `await`ed (stls-core#105) —
+  required once `stls_core.PendingChallengeCacheFactory.build()` can
+  return a Redis-backed instance whose `issue()`/`pop()`/
+  `restore_if_absent()` do real (now async) network I/O.
+
+### Dependencies
+- `stls_core>=0.1.15` — `PendingChallengeCacheFactory` (issue #105).
+
+---
+
 ## [0.1.13] — 2026-12-11
 
 ### Fixed

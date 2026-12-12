@@ -17,4 +17,4 @@ export * from "./http-retry.js";
 export * from "./providers/index.js";
 export * from "./auth/index.js";
 
-export const STLS_CORE_NODE_VERSION = "0.1.13";
+export const STLS_CORE_NODE_VERSION = "0.1.15";
