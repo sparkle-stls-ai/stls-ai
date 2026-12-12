@@ -80,19 +80,25 @@ cross-language tests, not just "should be compatible"
 (`node/stls-core`, `node/stls-identity`, `node/stls-mcp`).
 `stls-a2a` is Python-only today.
 
-A Java/JVM port of `stls-core` (`java/stls-core`) is in progress —
-every package is ported now, including a native Arqit provider (talks
-to the real Arqit Java SDK in-process, no sidecar). That provider has
-since been verified against the real Arqit cloud end-to-end, including
-P2P session-key agreement (a committed, skip-by-default test —
-`ArqitRealCloudEndToEndTest`); the investigation surfaced and fixed a
-real bug shared identically with `arqit_py` (P2P keys were silently
-dropped before reaching the Arqit SDK's own receiver-side key lookup);
-see its own README for porting status. Issue #94's actual motivating
-use case — a real Spring Boot webservice using this transport — now
-has a working sample pair (`samples/server/20_server_springboot` /
-`samples/client/20_client_springboot`), verified PASS end to end
-against all three providers, `arqit` against the real cloud.
+A Java/JVM port of `stls-core` (`java/stls-core`) is done —
+`stls-identity`/`stls-a2a`/`stls-mcp` have no Java port yet, but every
+one of `stls-core`'s own packages is ported, including a native Arqit
+provider (talks to the real Arqit Java SDK in-process, no sidecar,
+verified against the real Arqit cloud end-to-end including P2P
+session-key agreement — the investigation surfaced and fixed a real
+bug shared identically with `arqit_py`). Its motivating use case — a
+real Spring Boot webservice using this transport — has a working
+sample verified against all three providers (see
+[Samples](#samples)); issue #110 keeps the Arqit SDK's FIPS
+BouncyCastle requirement isolated from the rest of the app's classpath
+via `ArqitIsolatedClassLoader`, so a `base`/`pqc`-only deployment
+carries none of that complexity. Issue #105 and a Java
+protocol-hardening sample are deliberately deferred until
+`stls-identity`/`stls-a2a`/`stls-mcp` get a Java port too (see the
+table below). Not published to Maven Central/GitHub Packages — issue
+#95, descoped: verifying the `ai.stls` namespace needs DNS access to
+`stls.ai` nobody here has; `./gradlew build`/`publishToMavenLocal`
+(see its own README) are the supported local path instead.
 
 ## Repository layout
 
@@ -108,7 +114,7 @@ stls-ai/
 │   ├── stls-identity/     # TypeScript port of python/stls-identity
 │   └── stls-mcp/          # TypeScript port of python/stls-mcp
 ├── java/
-│   └── stls-core/         # Java/JVM port of python/stls-core (in progress — see its README)
+│   └── stls-core/         # Java/JVM port of python/stls-core (done — see its README)
 └── samples/
     ├── client/             # example A2A/MCP clients (plain SDK, secure React chat client)
     ├── server/             # example agent servers across frameworks and providers
@@ -128,7 +134,7 @@ stls-ai/
 | [`stls-core`](node/stls-core) | Node.js ≥20 / TS | 0.1.16 | TypeScript port of `python/stls-core` — bit-compatible wire format, cross-language tested, including the optional long-term identity signature + version negotiation (issues #99/#106) and anti-replay window (issue #100). |
 | [`stls-identity`](node/stls-identity) | Node.js ≥20 / TS | 0.1.13 | TypeScript port of `python/stls-identity` — same DID/VC wire format, cross-language tested. |
 | [`stls-mcp`](node/stls-mcp) | Node.js ≥20 / TS | 0.1.15 | TypeScript port of `python/stls-mcp` — same dual-endpoint design, verified against the Python server/client; optional anti-replay window (issue #100), long-term handshake identity (#99) applies automatically via `stls-core`. |
-| [`stls-core`](java/stls-core) | Java ≥17 | 0.1.16 | **In progress** — Java/JVM port of `python/stls-core`. Crypto core, the `base` and `pqc` providers (BouncyCastle, ML-KEM-768 + X25519), in-memory and Redis-backed session caches, both handshake flows, the client-side HTTP handshake driver (`java.net.http.HttpClient`, no new dependency), the provider factories, at-rest encryption, API-key auth (incl. Postgres/Redis loaders and a background refresher), the full Arqit provider (key-store layer plus a native SDK-calling provider that talks to the real Arqit Java SDK in-process, no sidecar — `KeyProviderFactory` resolves it reflectively so the module still builds without the proprietary jars), and the protocol-hardening trio (long-term handshake identity + version negotiation, issues #99/#106; anti-replay window, issue #100) are ported and tested (a full client/server handshake + encrypted round trip works end to end over real HTTP, against `base`/`pqc`, with sessions surviving via a real Redis); the Arqit provider has since been verified against the real Arqit cloud too, including P2P session-key agreement, via a committed skip-by-default test (`ArqitRealCloudEndToEndTest`); found and fixed a real bug shared identically with `arqit_py` along the way, see its README for status. The #99/#106/#100 trio is cross-language verified in all 6 signature directions plus two real end-to-end handshakes against live Python and Node clients. Issue #105 (Redis-backed identity-challenge cache) is not yet ported here. Its actual motivating use case, a real Spring Boot webservice, now has a working sample pair (`samples/{server,client}/20_*_springboot`), verified PASS against all three providers. |
+| [`stls-core`](java/stls-core) | Java ≥17 | 0.1.16 | **Done** (`stls-identity`/`stls-a2a`/`stls-mcp` have no Java port yet) — Java/JVM port of `python/stls-core`: crypto core, `base`/`pqc`/Arqit key providers (Arqit is native and in-process, no sidecar, isolated via `ArqitIsolatedClassLoader` — issue #110), in-memory and Redis-backed session caches, both handshake flows, at-rest encryption, API-key auth, and the protocol-hardening trio (#99/#106/#100) — all cross-language verified against Python/Node. Issue #105 (Redis-backed identity-challenge cache) deliberately deferred: it only backs `stls-mcp`/`stls-a2a`, neither ported to Java yet. Not published to Maven Central/GitHub Packages (issue #95, descoped — see its own README). See [Samples](#samples) for the Spring Boot demo. |
 
 Each package README documents its own installation, configuration, and
 internals in depth — this document stays at the level of the whole
@@ -226,8 +232,9 @@ packages above against real agent frameworks and deployment targets:
 - [`samples/peer/17_peer_a_core`](samples/peer/17_peer_a_core) / [`17_peer_b_core`](samples/peer/17_peer_b_core) — the device-agent/consumer split applied to a genuinely bidirectional peer (each side plays both roles), not just N replicas of one role.
 - [`samples/peer/18_naas_federation`](samples/peer/18_naas_federation) — multi-party NaaS RFQ federation: one buyer company compares real quotes from two seller companies, each seller's receiving side running as 2 replicas behind the device-agent/consumer split, validated end to end on a real K8s cluster with both `pqc` and real `arqit_py` devices.
 - [`samples/server/19_identity_presentation`](samples/server/19_identity_presentation) — `stls-identity`'s DID/Verifiable-Credential layer attached to a real secure A2A call for the first time (issue #15 gap #1): a Requestor presents a signed `VerifiablePresentation`, the Verifier agent challenges and checks it via `RequestPresentationVerifier`, all transparent to the caller via one automatic retry.
+- [`samples/server/20_server_springboot`](samples/server/20_server_springboot) / [`samples/client/20_client_springboot`](samples/client/20_client_springboot) — real Spring Boot webservice using `java/stls-core` directly, verified PASS against all three providers, `arqit` against the real Arqit cloud via `ArqitIsolatedClassLoader` (issue #110) — a pre-existing Spring Boot service adding stls-ai for `base`/`pqc` touches nothing Arqit-related at all.
 - [`samples/peer/20_operator_identity_federation`](samples/peer/20_operator_identity_federation) — two independent operator companies, Python ⇄ Node.js, delegation/revocation checked against real Redis. Four steps: a valid delegated grant accepted; the SAME valid grant rejected when the call's own parameters don't match what was actually delegated (issue #74 — identity and authorization for THIS call are different questions); an expired grant rejected; the Grantor's own identity revoked at the federation level, invalidating an otherwise-still-valid grant.
-- [`samples/server/21_server_protocol_hardening`](samples/server/21_server_protocol_hardening) / [`samples/client/21_client_protocol_hardening`](samples/client/21_client_protocol_hardening) — the handshake's own protocol hardening (issues #99, #106, #100), distinct from the DID/VC caller-identity check above: a hybrid Ed25519+ML-DSA-65 signature over the handshake transcript authenticates the server itself (fails closed on a wrong/missing pinned key, simulating a MITM); version negotiation picks the highest protocol both sides support; an anti-replay window rejects an exact-byte replay of a previously-processed encrypted envelope while leaving every freshly-encrypted message untouched. A2A (Python only) and MCP are both covered; the MCP half doubles as a cross-language proof — a Python MCP server driven by the Node client and a Node MCP server driven by the Python client, same behavior either way. `java/stls-core` carries the same trio at the library level (see its README/CHANGELOG) and was verified with two real end-to-end handshakes against live Python and Node clients, but has no `21_`-style sample of its own yet (no Java sample app exists at all so far — only the Spring Boot smoke sample pair, `samples/{server,client}/20_*_springboot`, which predates this hardening and hasn't been updated to exercise it).
+- [`samples/server/21_server_protocol_hardening`](samples/server/21_server_protocol_hardening) / [`samples/client/21_client_protocol_hardening`](samples/client/21_client_protocol_hardening) — the handshake's own protocol hardening (issues #99, #106, #100), distinct from the DID/VC caller-identity check above: a hybrid Ed25519+ML-DSA-65 signature over the handshake transcript authenticates the server itself (fails closed on a wrong/missing pinned key, simulating a MITM); version negotiation picks the highest protocol both sides support; an anti-replay window rejects an exact-byte replay of a previously-processed encrypted envelope while leaving every freshly-encrypted message untouched. A2A (Python only) and MCP are both covered; the MCP half doubles as a cross-language proof — a Python MCP server driven by the Node client and a Node MCP server driven by the Python client, same behavior either way. `java/stls-core` carries the same trio at the library level (see its README/CHANGELOG) and was verified with two real end-to-end handshakes against live Python and Node clients, but has no `21_`-style sample of its own yet — deferred alongside issue #105 above, until a Java `stls-mcp`/`stls-a2a` exists to pair it with.
 - [`samples/server/2_sk_financial_agent`](samples/server/2_sk_financial_agent) — Semantic Kernel financial agent.
 - [`samples/server/5_adk_doc_gen`](samples/server/5_adk_doc_gen) — Google ADK document-generation agent.
 - [`samples/server/sofia-admin`](samples/server/sofia-admin) — admin/management server with cloud deployment scaffolding.

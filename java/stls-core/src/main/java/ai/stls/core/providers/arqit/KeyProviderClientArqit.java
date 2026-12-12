@@ -48,9 +48,19 @@ import static ai.stls.core.providers.arqit.ArqitKeyStoreConstants.ENV_ARQIT_PY_O
 public final class KeyProviderClientArqit implements KeyProviderClient {
 
     private static final System.Logger LOG = System.getLogger(KeyProviderClientArqit.class.getName());
+    // Context classloader set explicitly from this class's OWN defining
+    // loader (ArqitIsolatedClassLoader, see KeyProviderFactory) rather
+    // than left to the default thread-creation-time inheritance: the
+    // SDK's own internal Kotlin coroutine dispatcher threads, spawned
+    // lazily the first time its Ktor HTTP engine is touched, pick up
+    // whichever context classloader is active on the thread that
+    // triggers that lazy init — which is reliably THIS thread's,
+    // explicitly set, never whatever classloader happened to be active
+    // on whichever caller first triggered this static field's init.
     private static final ExecutorService EXECUTOR = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "stls-arqit-client-start");
         t.setDaemon(true);
+        t.setContextClassLoader(KeyProviderClientArqit.class.getClassLoader());
         return t;
     });
 
@@ -178,6 +188,7 @@ public final class KeyProviderClientArqit implements KeyProviderClient {
                     }
                 }, "stls-arqit-client-negotiate");
                 negotiationThread.setDaemon(true);
+                negotiationThread.setContextClassLoader(KeyProviderClientArqit.class.getClassLoader());
                 negotiationThread.start();
                 LOG.log(Level.INFO, "[KeyProviderClientArqit] negotiation thread started");
 

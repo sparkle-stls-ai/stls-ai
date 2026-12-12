@@ -48,9 +48,12 @@ import static ai.stls.core.providers.arqit.ArqitKeyStoreConstants.ENV_ARQIT_PY_O
 public final class KeyProviderServerArqit implements KeyProviderServer {
 
     private static final System.Logger LOG = System.getLogger(KeyProviderServerArqit.class.getName());
+    // See KeyProviderClientArqit's identical field for why the context
+    // classloader is set explicitly here rather than left to inheritance.
     private static final ExecutorService EXECUTOR = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "stls-arqit-server-start");
         t.setDaemon(true);
+        t.setContextClassLoader(KeyProviderServerArqit.class.getClassLoader());
         return t;
     });
 
@@ -170,6 +173,7 @@ public final class KeyProviderServerArqit implements KeyProviderServer {
                 }
             }, "stls-arqit-server-listen");
             listenThread.setDaemon(true);
+            listenThread.setContextClassLoader(KeyProviderServerArqit.class.getClassLoader());
             listenThread.start();
             LOG.log(Level.INFO, "[KeyProviderServerArqit] listen thread started");
 

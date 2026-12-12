@@ -2,8 +2,8 @@
 
 Client half of the sample — see
 [`samples/server/20_server_springboot/README.md`](../../server/20_server_springboot/README.md)
-for the routes, the jar-stripping rationale, and the full validation
-matrix. This half is a **one-shot Spring Boot command-line app**: it
+for the routes, the `ArqitIsolatedClassLoader` rationale, and the full
+validation matrix. This half is a **one-shot Spring Boot command-line app**: it
 performs one handshake, sends one encrypted ping, verifies the pong,
 prints `RESULT: PASS`/`FAIL`, and exits — `WebApplicationType.NONE`
 (`ClientApplication.main`), no embedded server of its own.
@@ -51,18 +51,23 @@ KEY_PROVIDER_NAME=base BASE_URL=http://localhost:8301 ./gradlew bootRun
 ```
 
 `KEY_PROVIDER_NAME=base|pqc|arqit` — must match whatever the server was
-started with. For `arqit`:
+started with. For `arqit`, same `ARQIT_SDK_JARS_DIR` requirement as the
+server (see its README):
 ```bash
 cd samples/client/20_client_springboot
 KEY_PROVIDER_NAME=arqit BASE_URL=http://localhost:8301 \
+ARQIT_SDK_JARS_DIR=/path/to/java/stls-core/arqit_sdk \
 ARQIT_CLIENT_CONFIG=/path/to/java/stls-core/arqit_sdk/test-devices/client_config.json \
 ./gradlew bootRun
 ```
 
+A `base`/`pqc`-only run never sets `ARQIT_SDK_JARS_DIR` and never
+touches anything Arqit-related — `build.gradle.kts` has nothing
+Arqit-specific in it at all.
+
 ## Validated
 
 See the server README's validation table — run against this exact
-client. `base`/`pqc` PASS (last re-verified 2026-12-11, after the
-Arqit SDK v26.06 sync). `arqit` against the real cloud PASSED
-2026-12-10 but is currently broken by that same sync — see issue #110
-and the server README's note.
+client. `base`/`pqc`/`arqit` all PASS (last re-verified 2026-12-12,
+`arqit` against the real cloud via `ArqitIsolatedClassLoader` — see
+issue #110 and the server README's "History" note).
