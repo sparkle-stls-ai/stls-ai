@@ -64,7 +64,7 @@ python server.py &          # terminal 1 (or background)
 python client.py            # terminal 2
 ```
 
-### Three things to try
+### Four things to try
 
 1. **Default behavior is unchanged.** Stop the server, restart it with
    `IDENTITY_ENABLED=false python server.py`, run `python client.py`
@@ -82,6 +82,22 @@ python client.py            # terminal 2
    --no-identity` against the identity-enabled server shows the other
    rejection path: no presentation offered at all, stuck at
    `ERR_IDENTITY_CHALLENGE_REQUIRED`.
+4. **The pending-challenge cache can move to Redis (issue #105).**
+   `server.py` never passes `identity_challenges=` explicitly to
+   `create_secure_a2a_endpoint()`, so it always resolves via
+   `PendingChallengeCacheFactory.build()` — a pure env-var switch, no
+   code change needed. Restart the server with
+   `IDENTITY_CHALLENGE_CACHE_BACKEND=redis python server.py` (needs a
+   Redis reachable at `IDENTITY_CHALLENGE_CACHE_REDIS_URL`, default
+   `redis://localhost:6379`), run `python client.py` again —
+   same challenge/retry flow, just backed by `RedisPendingChallengeCache`
+   instead of the in-memory default (confirms the server log shows
+   `RedisPendingChallengeCache initialized`, and that
+   `redis-cli keys "stls:pc:*"` briefly shows the pending entry while
+   the retry is in flight). This is what makes the challenge survive a
+   restart or be visible to another replica behind a load balancer
+   without sticky sessions — see `python/stls-core/README.md` and
+   `.env.example` for every `IDENTITY_CHALLENGE_CACHE_*` variable.
 
 ## Known limitation (by design, not a bug)
 

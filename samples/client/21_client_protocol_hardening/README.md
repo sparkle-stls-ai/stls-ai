@@ -28,6 +28,18 @@ sequence against the running server:
    handshake is rejected outright, not silently accepted with a
    mismatched identity.
 
+`client_mcp.py`/`client_mcp.ts` run the SAME three scenarios over MCP
+instead of A2A, and are the CROSS-LANGUAGE half of this sample: each
+targets the OTHER language's `server_mcp.*` (see the server README) —
+`client_mcp.ts` (Node) drives `server_mcp.py` (Python, port 8022);
+`client_mcp.py` (Python) drives `server_mcp.ts` (Node, port 8023).
+Scenario 3's rejection is `StlsHandshakeFailed` (Python) / a plain
+`Error` (Node) — a different exception type than A2A's `client.py`,
+since the MCP client goes through `stls_core`'s/`stls-core`'s own
+`perform_pqc_client_handshake()`/`performPqcClientHandshake()`
+directly rather than A2A's separate HTTP-level handshake
+implementation.
+
 ## Running it
 
 ```bash
@@ -41,8 +53,12 @@ cd samples/client/21_client_protocol_hardening
 python client.py
 ```
 
-`SERVER_URL` (env var, default `http://localhost:8021`) points at a
-differently-hosted server if needed.
+`SERVER_URL` (env var, default `http://localhost:8021` for `client.py`,
+`http://localhost:8023` for `client_mcp.py`, matching the Node server's
+default port) points at a differently-hosted server if needed. See the
+server README's "Cross-language MCP demo" section for the full
+Node<->Python MCP walkthrough (`client_mcp.ts` needs `npm install`
+here first).
 
 ## Known limitation (by design, not a bug)
 

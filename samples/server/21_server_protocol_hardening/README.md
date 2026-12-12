@@ -15,7 +15,21 @@ optional, see below).
 WHICH SERVER the client's handshake actually reached (the server's own
 long-term identity) — same word, two unrelated mechanisms protecting
 different things. They compose fine together but neither needs the
-other.
+other. That sample is also where issue #105 (the pending-challenge
+cache's optional Redis backend — relevant only when `identity_verifier`
+is configured at all) is documented and exercised — see its README's
+"Four things to try" — rather than duplicated here, since this sample
+never uses `identity_verifier`.
+
+A2A (`server.py`/`client.py`) and MCP (`server_mcp.py`/`server_mcp.ts`
++ `client_mcp.py`/`client_mcp.ts`) both live in this same pair of
+directories. The MCP half is also the CROSS-LANGUAGE demonstration:
+`server_mcp.py` (Python, port 8022) is driven by the Node client
+(`client_mcp.ts`), and `server_mcp.ts` (Node, port 8023) is driven by
+the Python client (`client_mcp.py`) — proving #99/#106/#100 behave
+identically regardless of which language wrote which side. A2A stays
+Python-only here (there is no `node/stls-a2a` package to pair it
+with — see `node/stls-core/README.md`).
 
 ## What's actually new on the wire
 
@@ -54,11 +68,16 @@ other.
 3. The paired client's `client.py` runs three scenarios in sequence
    against this running server (see its own README for what each one
    does).
+4. `server_mcp.py`/`server_mcp.ts` — the same hardening, over MCP
+   instead of A2A, one process per language (ports 8022/8023). Each
+   reads the SAME `server_keys.json` as `server.py` — no separate
+   bootstrap step. Driven cross-language by the paired client's
+   `client_mcp.ts`/`client_mcp.py` respectively (see its README).
 
 ## Running it
 
 ```bash
-# terminal 1 — this directory
+# terminal 1 — this directory (A2A, Python only)
 cd samples/server/21_server_protocol_hardening
 python bootstrap_keys.py        # also writes client_keys.json into the paired client dir
 python server.py
@@ -66,6 +85,29 @@ python server.py
 # terminal 2
 cd samples/client/21_client_protocol_hardening
 python client.py
+```
+
+### Cross-language MCP demo
+
+```bash
+# terminal 1 — Python MCP server (port 8022)
+cd samples/server/21_server_protocol_hardening
+python server_mcp.py
+
+# terminal 2 — Node MCP client against it (Node -> Python)
+cd samples/client/21_client_protocol_hardening
+npm install
+SERVER_URL=http://localhost:8022 npx tsx client_mcp.ts
+
+# then the reverse direction — stop the Python server, start the Node one:
+# terminal 1
+cd samples/server/21_server_protocol_hardening
+npm install
+MCP_PORT=8023 npx tsx server_mcp.ts
+
+# terminal 2 — Python MCP client against it (Python -> Node)
+cd samples/client/21_client_protocol_hardening
+SERVER_URL=http://localhost:8023 python client_mcp.py
 ```
 
 ### Things to try
@@ -90,6 +132,17 @@ python client.py
   (fail-closed) instead of just missing a signature it never checked —
   try it with `IDENTITY_ENABLED=true python server.py` and a
   `client.py` run that never sets the trusted-key env vars at all.
+
+### A note on the MCP replay-test scripts
+
+`client_mcp.py`/`client_mcp.ts`'s scenario 2 sends a raw `tools/call`
+JSON-RPC body directly (bypassing the official SDK's own request
+plumbing) so the exact same ciphertext bytes can be replayed
+verbatim. This works with NO prior `initialize` call because
+`create_secure_mcp_app()`/`createSecureMcpApp()` run in MCP's
+stateless mode (a fresh `FastMCP`/`McpServer` per HTTP request) — each
+request is fully self-contained, confirmed by probing a minimal server
+directly before writing these scripts.
 
 ## Known limitation (by design, not a bug)
 
