@@ -117,6 +117,36 @@ async def test_fetch_status_bit_rejects_loopback_host_before_any_request():
         )
 
 
+async def test_fetch_status_bit_allows_http_loopback_when_flag_set(monkeypatch):
+    """STATUS_LIST_ALLOW_INSECURE_LOOPBACK narrows the scheme+loopback
+    legs together, for a single-machine sample run whose issuer
+    publishes at http://localhost:... — see stls_id_status.py's own
+    comment on the flag."""
+    import stls_identity.stls_id_status as status_mod
+
+    monkeypatch.setattr(status_mod, "STATUS_LIST_ALLOW_INSECURE_LOOPBACK", True)
+    transport = _json_transport({"encodedList": _encode(_bitstring_with_bit_set(index=3))})
+
+    assert await fetch_status_bit(
+        "http://127.0.0.1:8000/status-list", 3, transport=transport,
+    ) is True
+
+
+async def test_fetch_status_bit_flag_does_not_widen_past_loopback(monkeypatch):
+    """Even with the flag on, a non-loopback private address (not just
+    any http URL) must still be rejected — the bypass is loopback-only,
+    not "http is fine now"."""
+    import stls_identity.stls_id_status as status_mod
+
+    monkeypatch.setattr(status_mod, "STATUS_LIST_ALLOW_INSECURE_LOOPBACK", True)
+
+    with pytest.raises(ValueError, match="non-public address"):
+        await fetch_status_bit(
+            "http://10.0.0.5/status-list", 0,
+            transport=_json_transport({"encodedList": "x"}),
+        )
+
+
 async def test_fetch_remote_credential_status_reads_url_and_index_from_credential(monkeypatch):
     """fetch_remote_credential_status() is a thin wrapper that pulls
     url/index off the credential — verified here by substituting

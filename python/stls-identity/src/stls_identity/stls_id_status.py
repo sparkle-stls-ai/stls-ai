@@ -30,6 +30,7 @@ import gzip
 import datetime as dt
 import ipaddress
 import json
+import os
 import socket
 from urllib.parse import urlparse
 
@@ -45,6 +46,20 @@ MRI_SECONDS = 300  # 5 minutes — matches the revocation freshness requirement
 # to a few KB) — 10 MiB is enormous headroom, not a tight limit, chosen
 # only to put a hard ceiling on an unbounded read.
 MAX_STATUS_LIST_RESPONSE_BYTES = 10 * 1024 * 1024
+
+# Off by default, and narrow even when on: a single-machine sample run
+# (identity_manager/grantor_agent issuing credentials whose
+# statusListCredential points at http://localhost:...) can otherwise
+# NEVER pass the issue #101 guard below, since it rejects both the
+# scheme and the loopback address unconditionally. This flag lets the
+# scheme check pass for plain http AND the address check pass for a
+# loopback address, but ONLY when both hold at once — a private
+# (non-loopback) address, or an http URL to a non-loopback host, is
+# still rejected even with this set, so turning it on cannot widen the
+# SSRF surface beyond this machine's own loopback interface.
+STATUS_LIST_ALLOW_INSECURE_LOOPBACK = (
+    os.environ.get("STATUS_LIST_ALLOW_INSECURE_LOOPBACK", "false").strip().lower() == "true"
+)
 
 _STATUS_LIST_KEY = "stls:identity:statuslist:{authority_id}"
 _NEXT_INDEX_KEY = "stls:identity:statuslist:{authority_id}:next_index"
@@ -107,7 +122,9 @@ class StatusListManager:
         return encoded, dt.datetime.now(dt.timezone.utc)
 
 
-async def _resolve_safe_address(host: str) -> tuple[str, socket.AddressFamily]:
+async def _resolve_safe_address(
+    host: str, *, allow_loopback: bool = False,
+) -> tuple[str, socket.AddressFamily]:
     """
     SSRF guard (issue #101) for fetch_status_bit() below. Resolves
     `host` ourselves and returns ONE address literal + family to
@@ -119,6 +136,12 @@ async def _resolve_safe_address(host: str) -> tuple[str, socket.AddressFamily]:
     loopback, link-local — which also covers cloud instance metadata
     endpoints like 169.254.169.254 — reserved, multicast or
     unspecified), rather than merely skipping the bad ones.
+
+    `allow_loopback` (STATUS_LIST_ALLOW_INSECURE_LOOPBACK, see above)
+    only lifts the loopback leg of that check — private/link-local/
+    reserved/multicast/unspecified addresses are still rejected
+    regardless, so this cannot be used to reach anything beyond the
+    local machine itself.
 
     Returning a specific address (not just validating the hostname) is
     what lets the caller connect directly to it, pinning the real
@@ -134,6 +157,8 @@ async def _resolve_safe_address(host: str) -> tuple[str, socket.AddressFamily]:
 
     for family, _type, _proto, _canon, sockaddr in addrinfo:
         ip = ipaddress.ip_address(sockaddr[0])
+        if allow_loopback and ip.is_loopback:
+            continue
         if (
             ip.is_private or ip.is_loopback or ip.is_link_local
             or ip.is_reserved or ip.is_multicast or ip.is_unspecified
@@ -169,6 +194,13 @@ async def fetch_status_bit(
     response body is capped at MAX_STATUS_LIST_RESPONSE_BYTES, read via
     streaming rather than buffered in one shot.
 
+    STATUS_LIST_ALLOW_INSECURE_LOOPBACK=true (off by default) narrows
+    both the scheme and loopback legs of that guard together, for a
+    single-machine sample run where the issuer published its status
+    list at http://localhost:.../... — see the module-level flag's own
+    comment. Any non-loopback or non-http combination is still
+    rejected exactly as before.
+
     `transport` is test-only (real callers never pass it): the address
     pinning/scheme/redirect checks above all run for real regardless —
     it only substitutes what happens AFTER that, so tests can control
@@ -184,7 +216,8 @@ async def fetch_status_bit(
     staleness check (stls_id_verifier.py).
     """
     parsed = urlparse(status_list_url)
-    if parsed.scheme != "https":
+    insecure_loopback = STATUS_LIST_ALLOW_INSECURE_LOOPBACK and parsed.scheme == "http"
+    if parsed.scheme != "https" and not insecure_loopback:
         raise ValueError(
             f"unsupported scheme for status list URL: {parsed.scheme!r} (https required)"
         )
@@ -192,9 +225,9 @@ async def fetch_status_bit(
     if not host:
         raise ValueError(f"status list URL has no host: {status_list_url!r}")
 
-    address, family = await _resolve_safe_address(host)
+    address, family = await _resolve_safe_address(host, allow_loopback=insecure_loopback)
     ip_literal = f"[{address}]" if family == socket.AF_INET6 else address
-    port = parsed.port or 443
+    port = parsed.port or (80 if insecure_loopback else 443)
     pinned_url = parsed._replace(netloc=f"{ip_literal}:{port}").geturl()
 
     async with httpx.AsyncClient(
