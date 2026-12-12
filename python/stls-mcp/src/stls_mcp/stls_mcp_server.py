@@ -116,6 +116,7 @@ def create_secure_mcp_app(
     api_key_manager: Any | None = None,
     identity_verifier: Any | None = None,
     identity_challenges: Any | None = None,
+    anti_replay: Any | None = None,
     enable_plain_endpoint: bool = True,
     enable_secure_endpoint: bool = True,
 ) -> Any:
@@ -197,6 +198,19 @@ def create_secure_mcp_app(
                               set, so a caller that never configures
                               identity presentation never connects to
                               Redis for this.
+        anti_replay:           Optional AntiReplayWindowBase (issue #100),
+                              duck-typed with a single `async def
+                              check_and_mark(session_id, iv) -> bool`.
+                              None (default) = disabled, zero behavior
+                              change. Pass
+                              stls_core.AntiReplayWindowFactory.build()
+                              to enable. Scoped to {stls_path} only (it
+                              needs the decrypted envelope's IV, which
+                              only exists on the encrypted channel) —
+                              checked inside StlsMcpMiddleware AFTER
+                              decrypt_json() succeeds, so only
+                              cryptographically authentic envelopes ever
+                              consume anti-replay tracking.
         enable_plain_endpoint:  If True (default), mounts {plain_path} as an
                               external exposure. Set False to expose this
                               server over the encrypted channel only.
@@ -287,7 +301,9 @@ def create_secure_mcp_app(
         # internal forward with the same headers — redundant, not a security
         # problem but needless double work on every call). The auth gate only
         # goes on the external exposure, built right below.
-        stls_app = StlsMcpMiddleware(plain_app, cache, stls_path=stls_path, plain_path=plain_path)
+        stls_app = StlsMcpMiddleware(
+            plain_app, cache, stls_path=stls_path, plain_path=plain_path, anti_replay=anti_replay,
+        )
         guarded_stls_app = wrap_with_auth(
             stls_app, auth=auth, api_key_manager=api_key_manager, identity_verifier=identity_verifier,
             identity_challenges=challenges,

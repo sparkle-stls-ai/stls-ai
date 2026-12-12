@@ -1,0 +1,21 @@
+{
+  "name": "21-client-protocol-hardening-mcp-sample",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Node MCP client half of the 21_client_protocol_hardening cross-language demo (issues #99/#106/#100) — see client_mcp.ts.",
+  "type": "module",
+  "dependencies": {
+    "stls-core": "file:../../../node/stls-core",
+    "stls-mcp": "file:../../../node/stls-mcp",
+    "@modelcontextprotocol/sdk": "^1.32.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2",
+    "@hono/node-server": "^2.1.11"
+  }
+}

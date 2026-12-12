@@ -7,6 +7,30 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.15] — 2026-12-12
+
+1:1 port of [`python/stls-mcp` 0.1.15](../../python/stls-mcp/CHANGELOG.md) (issues #99, #106, #100).
+
+### Added
+- `createSecureMcpApp()`'s new `antiReplay` option (issue #100),
+  threaded through to `encryptedHandler()`'s matching option: rejects
+  an encrypted message whose envelope IV has already been seen, within
+  the configured window, for its session. `undefined` (default) =
+  disabled, zero behavior change. Checked AFTER `decryptJson()` has
+  already confirmed the envelope is cryptographically authentic, same
+  ordering as the existing identity-presentation challenge check.
+- `handshake-pqc.ts`'s long-term identity signature (issue #99) and
+  version negotiation (issue #106) apply automatically to this
+  package's PQC handshake route — no code change needed here: both
+  are resolved from environment variables inside `stls-core`'s
+  `performPqcHandshake()` itself, the same `undefined`-means-env-default
+  convention already used for the identity-presentation challenge
+  cache.
+- `tests/anti-replay.smoke.ts` (4 checks, mirrors
+  `python/stls-mcp/tests/test_stls_mcp_anti_replay.py`): confirms an
+  exact-byte replay is rejected while two fresh encryptions of the same
+  logical payload both succeed, scoped per session.
+
 ## [0.1.14] — 2026-12-12
 
 1:1 port of [`python/stls-mcp` 0.1.14](../../python/stls-mcp/CHANGELOG.md) (issue #105).

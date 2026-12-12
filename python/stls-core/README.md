@@ -44,6 +44,16 @@ handshake's HTTP POST, not just for tests.
   #103). In-memory backend (default) or Redis-backed for multi-replica
   servers (issue #105), configurable via `IDENTITY_CHALLENGE_CACHE_BACKEND`
   — `PendingChallengeCacheFactory.build()`.
+- **Long-term handshake identity + version negotiation** (issues
+  #99/#106): optional hybrid Ed25519 + ML-DSA-65 signature over the PQC
+  handshake transcript, closing a gap the session-key-derived HMAC proof
+  alone can't — see "Handshake Identity, Version Negotiation &
+  Anti-Replay" below. Opt-in, disabled by default.
+- **Anti-replay window** (issue #100): rejects a post-handshake message
+  whose IV has already been seen for the same session, within a
+  configurable time window. In-memory (default) or Redis-backed for
+  multi-replica servers, `AntiReplayWindowFactory.build()`. Opt-in,
+  disabled by default.
 - **Interchangeable key providers**: three options with a common
   interface — `base` (fixed key, for development/test/CI), `arqit_py`
   (Arqit SKA-Platform™ via the native Python SDK, quantum-safe key
@@ -269,6 +279,58 @@ retried by anything in this codebase today. See the `arqit_py` notes
 under "Available extras" above for the existing (separate) concurrency/
 locking mitigations already built around that SDK.
 
+## Handshake Identity, Version Negotiation & Anti-Replay (issues #99, #106, #100)
+
+Three related, independently opt-in hardenings of the PQC handshake and
+the encrypted traffic that follows it — all disabled by default, zero
+behavior change for an existing deployment until explicitly configured.
+
+**#99/#106 — long-term handshake identity + version negotiation.** The
+PQC handshake's existing HMAC proof (`compute_handshake_proof()`) only
+shows the client and server derived the *same* session key — it says
+nothing about *which* server, so a two-sided MITM running its own
+honest KEM exchange independently with each real peer is otherwise
+undetectable. `perform_pqc_handshake()`/`perform_pqc_client_handshake()`
+now additionally:
+  - negotiate a protocol version (`PQCHandshakeRequest.supported_protocols`,
+    highest common version between client and server, fails closed —
+    `PQCHandshakeError` — on no overlap; an old pre-#106 client that
+    never sends this field is treated as supporting only its legacy
+    `protocol` value, never silently upgraded);
+  - if a signing/trusted key is configured on the respective side, sign/
+    verify the handshake transcript with a long-term **hybrid Ed25519 +
+    ML-DSA-65** identity key (`stls_core_handshake_identity.py`) — static
+    pinned keys, same spirit as SSH host-key pinning, since `stls-core`
+    cannot depend on `stls-identity`'s trust registry without a
+    dependency cycle. `STLS_HANDSHAKE_IDENTITY_REQUIRED=true` makes a
+    missing/invalid signature fail the handshake outright instead of
+    silently proceeding unauthenticated — flip it only once every peer
+    is upgraded.
+
+**#100 — anti-replay window.** Rejects a post-handshake encrypted
+message whose IV (already random and unique per message — required for
+AES-256-GCM's own security) has already been seen, within a bounded
+time window, for the same `session_id`. Deliberately *not* a new
+sequence-number field: that would need a wire-format change and a
+counter some single authority increments atomically, but a
+`StlsTransport` can be reconstituted from shared derived keys on more
+than one server replica (issue #20), and two replicas independently
+incrementing their own local counter could both assign the same
+sequence number to two distinct, legitimate messages. Tracking the
+IV needs no new field and no cross-replica coordination for
+*generating* values — only for *checking* them, which
+`RedisAntiReplayWindow`'s atomic `SET NX EX` already does in one round
+trip. See `stls_core_anti_replay.py` for the full design note. `stls-mcp`
+and `stls-a2a` each expose an `anti_replay=` parameter
+(`create_secure_mcp_app()`/`create_secure_a2a_endpoint()`) — pass
+`AntiReplayWindowFactory.build()` to enable; `None` (default) is a no-op.
+The in-memory backend is `STLS_ANTI_REPLAY_CACHE_MAX`-bounded (LRU);
+under sustained load above that cap, entries get evicted before their
+TTL actually expires — a throttled warning is logged when that happens,
+since it means the effective replay-protection window is shrinking
+below `STLS_ANTI_REPLAY_WINDOW_SECONDS`. Raise the cap, or switch to
+`RedisAntiReplayWindow` (no artificial cap), if that warning appears.
+
 ## Configuration
 
 Copy `.env.example` to `.env` and adjust the values. Main variables:
@@ -290,11 +352,20 @@ STLS_SESSION_TTL=3600           # session idle TTL (seconds)
 # Identity-presentation challenge cache: "memory" (default, single
 # instance) | "redis" (multi-replica servers, issue #105)
 IDENTITY_CHALLENGE_CACHE_BACKEND=memory
+
+# Handshake long-term identity (issues #99/#106) — unset: disabled, "1.0" negotiated
+STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_ED25519=   # server-side
+STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_ED25519=   # client-side
+
+# Anti-replay window (issue #100) — enabled only if the caller passes
+# AntiReplayWindowFactory.build() as anti_replay= explicitly
+STLS_ANTI_REPLAY_BACKEND=memory                # memory (default) | redis
 ```
 
-See `.env.example` for the full list, organized into 10 sections (Key
+See `.env.example` for the full list, organized into 12 sections (Key
 Provider, Arqit, Session Cache, Auth, Redis, PostgreSQL, Symmetric Key
-Store, Session Store, Encryption at Rest, Identity Challenge Cache).
+Store, Session Store, Encryption at Rest, Identity Challenge Cache,
+Handshake Long-Term Identity + Version Negotiation, Anti-Replay Window).
 
 ## Testing
 

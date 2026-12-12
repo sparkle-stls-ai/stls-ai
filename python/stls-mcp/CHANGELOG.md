@@ -7,6 +7,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.15] — 2026-12-12
+
+### Added
+- `StlsMcpMiddleware`/`create_secure_mcp_app()` take an optional
+  `anti_replay=` (issue #100): an `AntiReplayWindowBase` (from
+  `stls_core.AntiReplayWindowFactory.build()`) checked AFTER
+  `transport.decrypt_json()` succeeds, rejecting an encrypted message
+  whose IV has already been seen for the same session. `None` (default)
+  = disabled, zero behavior change.
+- Picks up `stls-core`'s handshake identity + version negotiation
+  (issues #99/#106) with no code changes needed: `perform_pqc_handshake()`/
+  `perform_pqc_client_handshake()` resolve `identity_signer`/
+  `identity_verifier` internally from env vars.
+
+### Changed
+- `stls_core` floor raised to `>=0.1.16` for the two features above.
+
+---
+
 ## [0.1.14] — 2026-12-12
 
 ### Added

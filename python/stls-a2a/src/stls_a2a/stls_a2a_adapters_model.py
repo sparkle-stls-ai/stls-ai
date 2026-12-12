@@ -763,39 +763,34 @@ class AgentAdapter(ABC):
         msg_parts = request.params.get("message", {}).get("parts", [{}])
 
         # ── Idempotency §3.3.1 ───────────────────────────────────────────────
+        # Atomic check-and-create (issue #104): get_or_create() closes the
+        # TOCTOU gap a separate get() then create() had — two concurrent
+        # retries carrying the SAME client-supplied taskId can't both see
+        # "absent" and both create (and reprocess) their own Task.
         client_task_id: Optional[str] = request.params.get("taskId")
-        if client_task_id:
-            existing = await task_store.get(client_task_id)
-            if existing:
-                logger.debug(
-                    f"Idempotent hit: taskId={client_task_id} already in the TaskStore "
-                    f"(status={existing.status}), returning directly without reprocessing"
-                )
-                return AgentResponse(result=_task_dict(existing), id=rpc_id)
+        task, created = await task_store.get_or_create(context_id=context_id, task_id=client_task_id)
+        if not created:
+            logger.debug(
+                f"Idempotent hit: taskId={client_task_id} already in the TaskStore "
+                f"(status={task.status}), returning directly without reprocessing"
+            )
+            return AgentResponse(result=_task_dict(task), id=rpc_id)
+        logger.debug(f"Created task with ID: {task.taskId} and context_id: {context_id}")
 
         # ── Context memory ───────────────────────────────────────────────────
-        # Retrieves history BEFORE create(): at this point
-        # find_by_context_id still points to the last completed task of the
-        # context, not the one we're about to create.
+        # Looked up AFTER get_or_create(), excluding the just-created task by
+        # id — same ordering and same helper the stream path
+        # (_handle_messages_send_stream) already uses, now that this path's
+        # own create() also runs before the lookup (issue #104's atomicity
+        # fix moved it here, from before the lookup). find_previous_by_context_id
+        # excludes task.taskId explicitly, so this is correct regardless of
+        # which ctx pointer get_or_create()'s own indexing already updated.
         history_messages: list[dict] = []
         if context_id:
-            # find_by_context_id returns the context's most recent task
-            # (turn N-1, since the new task hasn't been created yet).
-            # _collect_history walks the ctx:prev chain to collect previous
-            # turns (N-2, N-3, ...) up to MEMORY_MAX_TURNS-1 steps,
-            # then we append N-1 at the end to get the correct chronological order.
-            prev_task = await task_store.find_by_context_id(context_id)
-            if prev_task:
-                older = await _collect_history(
-                    context_id=context_id,
-                    exclude_task_id=prev_task.taskId,
-                    max_turns=max(0, _MEMORY_MAX_TURNS - 1),
-                )
-                history_messages = older + _extract_history(prev_task)
-
-        # Creates the task (with the client-assigned taskId if present, otherwise a generated UUID)
-        task = await task_store.create(context_id=context_id, task_id=client_task_id)
-        logger.debug(f"Created task with ID: {task.taskId} and context_id: {context_id}")
+            history_messages = await _collect_history(
+                context_id=context_id,
+                exclude_task_id=task.taskId,
+            )
 
         parts = self._build_parts(msg_parts)
         await task_store.append_message(task.taskId, Message(role="user", parts=parts))

@@ -80,9 +80,12 @@ from stls_core.stls_core_handshake_pqc import (
     perform_pqc_handshake,
     derive_session_key_client,
     verify_pqc_handshake_proof,
+    verify_pqc_handshake_identity,
 )
 from stls_core.stls_core_session import InMemorySessionCache
 from stls_core.stls_core_crypto import StlsTransport, compute_handshake_proof
+from stls_core.stls_core_constants import STLS_VERSION, STLS_VERSION_2_0
+from stls_core.stls_core_handshake_identity import StaticPinnedKeySigner, StaticPinnedKeyVerifier, ed25519_generate_keypair
 
 # Import condizionali (solo se liboqs disponibile)
 if liboqs_available:
@@ -782,6 +785,139 @@ class TestPerformPQCHandshake:
         )
         with pytest.raises(PQCHandshakeError, match="32 byte"):
             await perform_pqc_handshake(req, InMemorySessionCache())
+
+
+# ===========================================================================
+# TestHandshakeIdentityAndVersionNegotiation — issues #99/#106 (requires liboqs)
+#
+#   N01-N03 — version negotiation: common version picked, highest wins,
+#             no-overlap fails closed
+#   N04-N05 — old pre-#106 client (supported_protocols absent) negotiates
+#             only its legacy `protocol`, never silently upgraded
+#   S01-S04 — identity_signer configured: signature present and verifiable,
+#             no signer configured: signatures empty, verify_pqc_handshake_
+#             identity() tolerant when the client has no verifier either
+#   S05-S06 — STLS_HANDSHAKE_IDENTITY_REQUIRED fail-closed on both sides
+#   S07     — tampered response fails verify_pqc_handshake_identity()
+# ===========================================================================
+
+@requires_liboqs
+class TestHandshakeIdentityAndVersionNegotiation:
+
+    def _make_request(self, supported_protocols=None, protocol=STLS_VERSION) -> PQCHandshakeRequest:
+        client = KeyProviderClientPQC()
+        client.start()
+        req = PQCHandshakeRequest.generate(
+            "test-client",
+            client.x25519_public_key_bytes,
+            client.mlkem_public_key_bytes,
+        )
+        req.supported_protocols = supported_protocols  # generate() always sets a value; None here simulates a pre-#106 client that never sent the field
+        req.protocol = protocol
+        return req
+
+    # ── version negotiation (#106) ────────────────────────────────────────
+
+    @pytest.mark.asyncio
+    async def test_N01_negotiates_highest_common_version(self) -> None:
+        req = self._make_request(supported_protocols=[STLS_VERSION, STLS_VERSION_2_0])
+        resp = await perform_pqc_handshake(req, InMemorySessionCache())
+        assert resp.protocol == STLS_VERSION_2_0
+
+    @pytest.mark.asyncio
+    async def test_N02_negotiates_only_legacy_version_when_thats_all_client_offers(self) -> None:
+        req = self._make_request(supported_protocols=[STLS_VERSION])
+        resp = await perform_pqc_handshake(req, InMemorySessionCache())
+        assert resp.protocol == STLS_VERSION
+
+    @pytest.mark.asyncio
+    async def test_N03_no_common_version_fails_closed(self) -> None:
+        req = self._make_request(supported_protocols=["9.9-unknown"])
+        with pytest.raises(PQCHandshakeError, match="No protocol version in common"):
+            await perform_pqc_handshake(req, InMemorySessionCache())
+
+    @pytest.mark.asyncio
+    async def test_N04_old_client_without_supported_protocols_uses_legacy_field_only(self) -> None:
+        """
+        supported_protocols=None (field never sent) must NOT be treated as
+        "supports everything this build does" — only the legacy `protocol`
+        value counts. Regression guard for the default_factory trap this
+        was specifically written to avoid.
+        """
+        req = self._make_request(supported_protocols=None, protocol=STLS_VERSION)
+        assert req.supported_protocols is None
+        resp = await perform_pqc_handshake(req, InMemorySessionCache())
+        assert resp.protocol == STLS_VERSION
+
+    @pytest.mark.asyncio
+    async def test_N05_old_client_cannot_be_negotiated_to_2_0(self) -> None:
+        req = self._make_request(supported_protocols=None, protocol=STLS_VERSION)
+        resp = await perform_pqc_handshake(req, InMemorySessionCache())
+        assert resp.protocol != STLS_VERSION_2_0
+
+    # ── identity signature (#99) ────────────────────────────────────────────
+
+    @pytest.mark.asyncio
+    async def test_S01_no_signer_configured_yields_empty_signatures(self) -> None:
+        req = self._make_request(supported_protocols=[STLS_VERSION, STLS_VERSION_2_0])
+        resp = await perform_pqc_handshake(req, InMemorySessionCache(), identity_signer=None)
+        assert resp.identity_signatures == {}
+
+    @pytest.mark.asyncio
+    async def test_S02_signer_configured_produces_verifiable_signature(self) -> None:
+        priv, pub = ed25519_generate_keypair()
+        signer = StaticPinnedKeySigner(ed25519_private_key=priv)
+        verifier = StaticPinnedKeyVerifier(ed25519_public_key=pub)
+        req = self._make_request(supported_protocols=[STLS_VERSION, STLS_VERSION_2_0])
+        resp = await perform_pqc_handshake(req, InMemorySessionCache(), identity_signer=signer)
+        assert "ed25519" in resp.identity_signatures
+        assert verify_pqc_handshake_identity(resp, req.nonce, verifier)
+
+    @pytest.mark.asyncio
+    async def test_S03_no_verifier_configured_client_side_accepts_anything(self) -> None:
+        """A client with no trusted key configured has nothing to check against — verify_pqc_handshake_identity() returns True, and the caller's own handshake_identity_required() check (not this function) decides if that's acceptable."""
+        priv, _ = ed25519_generate_keypair()
+        signer = StaticPinnedKeySigner(ed25519_private_key=priv)
+        req = self._make_request(supported_protocols=[STLS_VERSION, STLS_VERSION_2_0])
+        resp = await perform_pqc_handshake(req, InMemorySessionCache(), identity_signer=signer)
+        assert verify_pqc_handshake_identity(resp, req.nonce, None)
+
+    @pytest.mark.asyncio
+    async def test_S04_verifier_configured_but_server_signed_nothing_fails(self) -> None:
+        _, pub = ed25519_generate_keypair()
+        verifier = StaticPinnedKeyVerifier(ed25519_public_key=pub)
+        req = self._make_request(supported_protocols=[STLS_VERSION, STLS_VERSION_2_0])
+        resp = await perform_pqc_handshake(req, InMemorySessionCache(), identity_signer=None)
+        assert resp.identity_signatures == {}
+        assert not verify_pqc_handshake_identity(resp, req.nonce, verifier)
+
+    # ── STLS_HANDSHAKE_IDENTITY_REQUIRED fail-closed (#99) ──────────────────
+
+    @pytest.mark.asyncio
+    async def test_S05_required_without_signer_rejects_handshake(self, monkeypatch) -> None:
+        monkeypatch.setenv("STLS_HANDSHAKE_IDENTITY_REQUIRED", "true")
+        req = self._make_request(supported_protocols=[STLS_VERSION, STLS_VERSION_2_0])
+        with pytest.raises(PQCHandshakeError):
+            await perform_pqc_handshake(req, InMemorySessionCache(), identity_signer=None)
+
+    @pytest.mark.asyncio
+    async def test_S06_required_with_client_only_offering_legacy_version_rejects(self, monkeypatch) -> None:
+        monkeypatch.setenv("STLS_HANDSHAKE_IDENTITY_REQUIRED", "true")
+        priv, _ = ed25519_generate_keypair()
+        signer = StaticPinnedKeySigner(ed25519_private_key=priv)
+        req = self._make_request(supported_protocols=[STLS_VERSION])  # no 2.0 offered
+        with pytest.raises(PQCHandshakeError):
+            await perform_pqc_handshake(req, InMemorySessionCache(), identity_signer=signer)
+
+    @pytest.mark.asyncio
+    async def test_S07_tampered_response_fails_identity_verification(self) -> None:
+        priv, pub = ed25519_generate_keypair()
+        signer = StaticPinnedKeySigner(ed25519_private_key=priv)
+        verifier = StaticPinnedKeyVerifier(ed25519_public_key=pub)
+        req = self._make_request(supported_protocols=[STLS_VERSION, STLS_VERSION_2_0])
+        resp = await perform_pqc_handshake(req, InMemorySessionCache(), identity_signer=signer)
+        resp.kid = str(resp.kid) + "-tampered"
+        assert not verify_pqc_handshake_identity(resp, req.nonce, verifier)
 
 
 # ===========================================================================

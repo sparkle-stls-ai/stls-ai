@@ -7,6 +7,68 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.24] — 2026-12-12
+
+### Added
+- `SecureA2AHTTPMiddleware`/`create_secure_a2a_endpoint()` take an
+  optional `anti_replay=` (issue #100): an `AntiReplayWindowBase` (from
+  `stls_core.AntiReplayWindowFactory.build()`) checked in
+  `process_secure_request()`/`process_secure_stream()` AFTER
+  `transport.decrypt_message()` succeeds, rejecting an encrypted
+  message whose IV has already been seen for the same session. `None`
+  (default) = disabled, zero behavior change.
+- Picks up `stls-core`'s handshake identity + version negotiation
+  (issues #99/#106) with no code changes to the main handshake path
+  needed: `perform_pqc_handshake()`/`perform_pqc_client_handshake()`
+  resolve `identity_signer`/`identity_verifier` internally from env
+  vars.
+- `TaskStoreBase.get_or_create()` (issue #104): atomically returns the
+  existing Task for a given `task_id` if one is already present,
+  otherwise creates and persists a fresh one — closes the TOCTOU gap a
+  plain `get()` then `create()` had, where two concurrent retries
+  carrying the same `taskId` could both see "absent" and both create
+  (and reprocess) their own Task. Implemented on `TaskStore`
+  (in-memory, under its existing lock) and `RedisTaskStore` (new
+  `_LUA_CREATE_IF_ABSENT` script: one atomic GET-then-SET).
+
+### Fixed
+- `SecureA2ATransportAdapter` now generates a `taskId` once per logical
+  `messages/send`/`messages/sendStream` call, before the message is
+  ever encrypted, if the caller didn't supply one — not left to the
+  server to mint fresh on every individual HTTP attempt. Since
+  `request_with_retry`/`send_with_retry`/`stream_with_retry` resend
+  the SAME already-encrypted payload on 502/503/504, every retry of
+  one call now carries the identical `taskId`, so the server's (now
+  atomic, now DEFAULT rather than caller-opt-in) idempotency check
+  recognizes a retry instead of creating a second Task for it.
+  `_handle_messages_send` (non-stream) and both SSE entry points
+  (`process_plain_stream`/`process_secure_stream`) now use
+  `get_or_create()`; the stream paths delegate an idempotent hit to
+  the existing `_stream_task_subscribe()` (attach/terminal-replay)
+  instead of re-invoking the adapter. A caller-supplied `taskId` is
+  always left untouched; nothing is invented for methods that
+  reference an existing Task (`tasks/get`, `tasks/cancel`, ...).
+- `create_pqc_a2a_transport()` re-implements the PQC client handshake
+  independently of `stls-core`'s `perform_pqc_client_handshake()`
+  rather than calling it — this is the path
+  `ContextualSecureRemoteA2aAgent`/`SecureSessionManager` and
+  `sofia-client-secure`'s `secure_transport.py` actually use. It now
+  gets the same issue #99/#106 identity-verification/version-
+  negotiation treatment `perform_pqc_client_handshake()` already has.
+
+### Changed
+- `stls_core` floor raised to `>=0.1.16` for the two features above.
+
+### Not in scope (tracked separately)
+- `stls-mcp` has no equivalent idempotency-key mechanism for tool
+  calls — MCP's protocol has no built-in concept like A2A's `taskId`;
+  designing one is real, separate work (see issue #104's own body) and
+  isn't blocked by this change.
+- `node/stls-a2a` doesn't exist, so there's no Node parity check to do
+  for this issue.
+
+---
+
 ## [0.1.23] — 2026-12-12
 
 ### Fixed

@@ -33,6 +33,8 @@ from .stls_a2a_adapters import (
     agent_response_to_a2a
 )
 from stls_core import KeySessionProvider, PendingChallengeCacheFactory, SessionCacheBase, SessionCacheFactory, StlsTransport
+from stls_core.stls_core_anti_replay import AntiReplayWindowBase
+from stls_core.stls_core_constants import ENVELOPE_IV
 from .stls_a2a_task import task_store, TaskState, to_task_state_proto_name
 
 
@@ -98,6 +100,20 @@ SSE_SUBSCRIBE_METHODS: frozenset[str] = frozenset({
 
 CANONICAL_SEND_METHOD = "messages/sendStream"
 """Canonical name that SSE_SEND_METHODS aliases are normalized to."""
+
+TASK_CREATING_METHODS: frozenset[str] = frozenset({"messages/send", "message/send"}) | SSE_SEND_METHODS
+"""
+A2A methods whose call creates a new Task (as opposed to referencing an
+existing one, e.g. tasks/get, tasks/subscribe, tasks/cancel).
+
+Used by _ensure_task_id() (issue #104) to decide which calls need a
+client-generated taskId injected before encrypting, so that every retry
+of ONE such call (performed by request_with_retry/send_with_retry/
+stream_with_retry on the same already-encrypted payload) carries the
+SAME taskId — letting the server's now-default, now-atomic taskId
+idempotency (get_or_create() in TaskStoreBase) recognize a retry as the
+same logical operation instead of minting a second Task for it.
+"""
 
 
 class SessionExpiredError(Exception):
@@ -419,6 +435,33 @@ class SecureA2ATransportAdapter:
         self._secure_url = _b if _b.endswith("/secure-a2a") else f"{_b}/secure-a2a"
         self._stream_url  = (f"{_b}/stream" if _b.endswith("/secure-a2a") else f"{_b}/secure-a2a/stream")
 
+    @staticmethod
+    def _ensure_task_id(params: Optional[Dict[str, Any]], effective_method: str) -> Optional[Dict[str, Any]]:
+        """
+        Issue #104: for a Task-creating method, makes sure params carries a
+        taskId BEFORE the message is ever encrypted — generated once, right
+        here, not left to the server to mint on each individual HTTP
+        attempt. The encrypted payload is built once per logical call and
+        resent unchanged by request_with_retry/send_with_retry on 502/503/
+        504 (see stls_core_http_retry.py), so baking the id in here means
+        every retry of THIS call carries the identical taskId, letting the
+        server's TaskStore.get_or_create() recognize a retry and return the
+        already-processed Task instead of creating (and re-executing) a
+        second one.
+
+        A caller-supplied taskId is always left untouched — this only fills
+        in the common case where the caller didn't think to set one.
+        Methods that reference an EXISTING task (tasks/get, tasks/cancel,
+        tasks/subscribe, ...) are untouched: inventing a taskId for those
+        would be meaningless, they're not in TASK_CREATING_METHODS.
+        """
+        if effective_method not in TASK_CREATING_METHODS:
+            return params
+        params = dict(params or {})
+        if not params.get("taskId"):
+            params["taskId"] = str(_uuid.uuid4())
+        return params
+
     def _encrypt_message(self, message: Dict[str, Any], effective_method: str) -> Dict[str, Any]:
         """
         Internal helper: builds and encrypts an A2AMessage.
@@ -427,7 +470,7 @@ class SecureA2ATransportAdapter:
         a2a_msg = A2AMessage(
             jsonrpc=message.get("jsonrpc", "2.0"),
             method=effective_method,
-            params=message.get("params"),
+            params=self._ensure_task_id(message.get("params"), effective_method),
             id=message.get("id"),
         )
         return self.transport.encrypt_message(a2a_msg)
@@ -695,6 +738,7 @@ class SecureA2AHTTPMiddleware:
         auth: Optional[AuthConfig] = None,
         api_key_manager: Optional[Any] = None,
         identity_verifier: Optional[Any] = None,
+        anti_replay: Optional[AntiReplayWindowBase] = None,
     ):
         """
         Args:
@@ -718,6 +762,19 @@ class SecureA2AHTTPMiddleware:
                                   = disabled: zero header parsing, zero
                                   challenge-cache use, zero behavior change
                                   for every existing caller.
+            anti_replay:          Optional AntiReplayWindowBase (issue #100).
+                                  None (default) = disabled, same opt-in
+                                  posture as identity_verifier above — pass
+                                  stls_core.AntiReplayWindowFactory.build()
+                                  to enable. Checked AFTER transport.decrypt_
+                                  message() succeeds (process_secure_request/
+                                  process_secure_stream), so only
+                                  cryptographically authentic envelopes ever
+                                  consume anti-replay tracking. Protects the
+                                  request path only (client → server) —
+                                  response replay (server → client) is not
+                                  this issue's concern, see
+                                  stls_core_anti_replay.py's module docstring.
         """
         self.key_session_provider = key_session_provider
         # LRU+TTL SessionCache shared with stls-mcp (stls_core).
@@ -738,6 +795,7 @@ class SecureA2AHTTPMiddleware:
         self._identity_challenges = PendingChallengeCacheFactory.build(
             ttl_seconds=_IDENTITY_CHALLENGE_TTL_SECONDS
         )
+        self.anti_replay = anti_replay
         self._closed = False
 
     def _check_auth(self, request: Any) -> Optional[Any]:
@@ -1213,6 +1271,14 @@ class SecureA2AHTTPMiddleware:
         decrypted_msg = transport.decrypt_message(encrypted_data)
         logger.debug(f"Decrypted message: {decrypted_msg}")
 
+        # Anti-replay check (issue #100) — AFTER decryption succeeds, so
+        # only a cryptographically authentic envelope's IV is tracked.
+        if self.anti_replay is not None:
+            import base64 as _base64
+            iv = _base64.b64decode(encrypted_data[ENVELOPE_IV])
+            if not await self.anti_replay.check_and_mark(session_id, iv):
+                raise ValueError("Replay detected — this exact message has already been processed")
+
         # Converts the A2A message into an AgentRequest
         agent_request = a2a_to_agent_request({
             'jsonrpc': decrypted_msg.jsonrpc,
@@ -1492,7 +1558,18 @@ class SecureA2AHTTPMiddleware:
             or params.get("message", {}).get("contextId")
             or None
         )
-        pre_task   = await task_store.create(context_id=context_id)
+        # Issue #104: atomic check-and-create, same taskId idempotency as
+        # the non-stream path (_handle_messages_send). A retry carrying the
+        # SAME client-supplied taskId as an earlier, ambiguously-failed
+        # attempt must attach to the existing Task instead of starting a
+        # second one — delegates to _stream_task_subscribe's own
+        # terminal-replay/poll-until-done logic rather than duplicating it.
+        client_task_id = params.get("taskId")
+        pre_task, created = await task_store.get_or_create(context_id=context_id, task_id=client_task_id)
+        if not created:
+            async for sse_line in self._stream_task_subscribe(params, _plain_event):
+                yield sse_line
+            return
         task_id    = pre_task.taskId
         context_id = pre_task.contextId
 
@@ -1736,6 +1813,15 @@ class SecureA2AHTTPMiddleware:
         try:
             transport = self.get_transport(session_id)
             decrypted_msg = transport.decrypt_message(encrypted_data)
+            if self.anti_replay is not None:
+                import base64 as _base64
+                iv = _base64.b64decode(encrypted_data[ENVELOPE_IV])
+                if not await self.anti_replay.check_and_mark(session_id, iv):
+                    yield _sse_event("error", {
+                        "code": -32600,
+                        "message": "Replay detected — this exact message has already been processed",
+                    })
+                    return
         except SessionExpiredError as e:
             yield _sse_event("error", {"code": ERR_SESSION_EXPIRED, "message": str(e)})
             return
@@ -1787,7 +1873,18 @@ class SecureA2AHTTPMiddleware:
             or params.get("message", {}).get("contextId")
             or None
         )
-        pre_task   = await task_store.create(context_id=context_id)
+        # Issue #104: atomic check-and-create, same taskId idempotency as
+        # the non-stream path (_handle_messages_send). A retry carrying the
+        # SAME client-supplied taskId as an earlier, ambiguously-failed
+        # attempt must attach to the existing Task instead of starting a
+        # second one — delegates to _stream_task_subscribe's own
+        # terminal-replay/poll-until-done logic rather than duplicating it.
+        client_task_id = params.get("taskId")
+        pre_task, created = await task_store.get_or_create(context_id=context_id, task_id=client_task_id)
+        if not created:
+            async for sse_line in self._stream_task_subscribe(params, _encrypt_event):
+                yield sse_line
+            return
         task_id    = pre_task.taskId
         context_id = pre_task.contextId   # uses the contextId actually saved
 
@@ -1994,8 +2091,10 @@ async def create_pqc_a2a_transport(
         SecureA2ATransportAdapter ready for send_secure_message/stream_secure_message.
 
     Raises:
-        RuntimeError: If the handshake fails, the proof is invalid,
-                      or liboqs isn't installed/compatible.
+        RuntimeError: If the handshake fails, the proof is invalid, the
+                      server's long-term identity signature is missing or
+                      invalid (issue #99 — see below), or liboqs isn't
+                      installed/compatible.
     """
     import base64
 
@@ -2005,12 +2104,22 @@ async def create_pqc_a2a_transport(
             PQCHandshakeResponse,
             KeyProviderClientPQC,
             verify_pqc_handshake_proof,
+            verify_pqc_handshake_identity,
         )
+        from stls_core.stls_core_handshake_identity import StaticPinnedKeyVerifier, handshake_identity_required
     except ImportError as exc:
         raise RuntimeError(
             f"create_pqc_a2a_transport requires liboqs-python: {exc}. "
             "Install with: uv pip install -e '.[pqc]'"
         ) from exc
+
+    # Issue #99: this function used to re-implement the whole handshake
+    # independently of perform_pqc_client_handshake()
+    # (stls_core_client_handshake.py) — the path ContextualSecureRemoteA2aAgent/
+    # SecureSessionManager actually use. Resolving the env default HERE too
+    # (same None-means-env-default convention) means neither of those two
+    # callers needs to change to pick up server-identity verification.
+    identity_verifier = StaticPinnedKeyVerifier.from_env()
 
     # 1. Generates the X25519 + ML-KEM-768 keypair client-side
     pqc_client = KeyProviderClientPQC()
@@ -2082,6 +2191,22 @@ async def create_pqc_a2a_transport(
             "Possible attack or misconfiguration."
         )
 
+    # 4b. Verifies the server's long-term identity signature (issue #99).
+    #     The HMAC proof above only shows the server derived the SAME
+    #     session_key — it says nothing about WHICH server. A two-sided
+    #     MITM can splice its own fresh KEM material into an otherwise
+    #     validly-signed response; identity_verifier catches that.
+    if not verify_pqc_handshake_identity(response, nonce, identity_verifier):
+        raise RuntimeError(
+            "Server's long-term identity signature is missing or invalid "
+            "— possible active MITM. Handshake rejected for safety."
+        )
+    if identity_verifier is None and handshake_identity_required():
+        raise RuntimeError(
+            "STLS_HANDSHAKE_IDENTITY_REQUIRED is set but this client has "
+            "no trusted key configured (STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_*)"
+        )
+
     logger.info(
         "PQC A2A transport created: session_id=%s kid=%s base_url=%s",
         response.session_id, response.kid, base_url,
@@ -2108,6 +2233,7 @@ def create_secure_a2a_endpoint(
     api_key_manager: Optional[Any] = None,
     agent_name: Optional[str] = None,
     identity_verifier: Optional[Any] = None,
+    anti_replay: Optional[AntiReplayWindowBase] = None,
 ):
     """
     Adds A2A endpoints (encrypted and, optionally, plain) to a FastAPI/Starlette app.
@@ -2142,6 +2268,11 @@ def create_secure_a2a_endpoint(
                                 SecureA2AHTTPMiddleware's own docstring for the
                                 exact duck type and the off-by-default guarantee.
                                 None (default) = disabled, no behavior change.
+        anti_replay:            Optional AntiReplayWindowBase (issue #100).
+                                None (default) = disabled. Pass
+                                stls_core.AntiReplayWindowFactory.build()
+                                to enable. See SecureA2AHTTPMiddleware's own
+                                docstring for exactly where it's checked.
     """
     from starlette.requests import Request
     from starlette.responses import JSONResponse
@@ -2165,6 +2296,7 @@ def create_secure_a2a_endpoint(
         auth=auth,
         api_key_manager=api_key_manager,
         identity_verifier=identity_verifier,
+        anti_replay=anti_replay,
     )
 
     # ── Centralized registry on the app ─────────────────────────────────────

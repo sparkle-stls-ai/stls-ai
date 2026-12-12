@@ -34,7 +34,7 @@
  */
 
 import { HEADER_SESSION_ID } from "stls-core";
-import type { SessionCache, StlsEnvelopeDict } from "stls-core";
+import type { AntiReplayWindow, SessionCache, StlsEnvelopeDict } from "stls-core";
 
 import { ERR_SESSION_EXPIRED, MCP_PLAIN_PATH } from "./constants.js";
 import type { RequestHandler } from "./auth.js";
@@ -63,6 +63,15 @@ export interface EncryptedHandlerOptions {
    * see module docstring). Default MCP_PLAIN_PATH.
    */
   plainPath?: string;
+  /**
+   * Issue #100: rejects a request whose envelope IV has already been
+   * seen, within the configured window, for the same sessionId. Checked
+   * AFTER decryptJson() has already confirmed the envelope is
+   * cryptographically authentic — same ordering as PendingChallengeCache's
+   * check in auth.ts (issue #105). undefined (default) = disabled, zero
+   * behavior change.
+   */
+  antiReplay?: AntiReplayWindow;
 }
 
 function sendJsonError(statusCode: number, message: string, code?: number): Response {
@@ -80,6 +89,7 @@ export function encryptedHandler(
   options: EncryptedHandlerOptions = {},
 ): RequestHandler {
   const plainPath = options.plainPath ?? MCP_PLAIN_PATH;
+  const antiReplay = options.antiReplay;
 
   return async (request: Request): Promise<Response> => {
     try {
@@ -121,12 +131,25 @@ export function encryptedHandler(
 
     // ── 1. Read and decrypt the inbound body ──────────────────────────────
     let plaintextPayload: unknown;
+    let envelope: StlsEnvelopeDict;
     try {
-      const envelope = (await request.json()) as StlsEnvelopeDict;
+      envelope = (await request.json()) as StlsEnvelopeDict;
       plaintextPayload = transport.decryptJson(envelope);
     } catch (exc) {
       throw new StlsMcpError(`Decrypt failed: ${(exc as Error).message}`, 400);
     }
+
+    // ── 1b. Anti-replay check (issue #100) ─────────────────────────────────
+    // Only reached once decryptJson() above has already confirmed the
+    // envelope is cryptographically authentic — a replay of a genuine
+    // past message, not an attacker's forgery (that already failed above).
+    if (antiReplay !== undefined) {
+      const iv = Buffer.from(envelope.iv, "base64");
+      if (!(await antiReplay.checkAndMark(sessionId, iv))) {
+        throw new StlsMcpError("Replay detected — this exact message has already been processed", 400);
+      }
+    }
+
     const plaintextBytes = Buffer.from(JSON.stringify(plaintextPayload), "utf-8");
 
     // ── 2. Build a synthetic request pointing at the plain logical path ───

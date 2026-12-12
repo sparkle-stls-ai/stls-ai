@@ -190,6 +190,8 @@ Task store backend selection is controlled with environment variables:
 
 When `redis` is used, expiration is delegated to Redis TTL (`EXPIRE`) and cleanup scheduling becomes a no-op by design.
 
+**`taskId` idempotency (issue #104) — on by default, no opt-in needed.** `SecureA2ATransportAdapter.send_secure_message()`/`stream_secure_message()` generate a `taskId` once per call, before the message is encrypted, if the caller didn't already set one in `params`. Because `request_with_retry`/`send_with_retry`/`stream_with_retry` (see `stls_core`) resend the identical encrypted payload on a transient 502/503/504, every retry of one call now carries that SAME `taskId` — the server (`messages/send`'s `_handle_messages_send`, and both SSE entry points) resolves it via `TaskStoreBase.get_or_create()`, an atomic check-and-create, and returns the already-processed Task's result instead of re-running the agent. A caller-supplied `taskId` is always respected as-is; two calls with different (or no) `taskId` are always treated as distinct operations. This only protects calls that create a Task (`messages/send`, `messages/sendStream`) — methods that reference an existing one (`tasks/get`, `tasks/cancel`, `tasks/subscribe`) never had this ambiguity. `stls-mcp` tool calls have no equivalent mechanism yet — MCP's protocol has no built-in concept like A2A's `taskId`.
+
 ### 4b. Authorization, Cache, and Registry Layer
 
 Components (re-exported from `stls_core.auth`, except `AgentRegistry` which remains A2A-specific):
@@ -663,6 +665,31 @@ async def my_handler(request):
     result = await my_logic(request.method, request.params)
     return AgentResponse(result=result, id=request.id)
 ```
+
+#### Optional: handshake identity, version negotiation & anti-replay (issues #99, #106, #100)
+
+Three independently opt-in hardenings of the PQC handshake and the encrypted traffic that
+follows it, all disabled by default — see `stls-core`'s own README for the full design
+rationale (why the identity signature must cover the KEM output fields, and why anti-replay
+tracks the envelope's existing IV rather than a new sequence number).
+
+```python
+from stls_core import AntiReplayWindowFactory
+from stls_a2a import create_secure_a2a_endpoint
+
+create_secure_a2a_endpoint(
+    app=app, agent=agent, key_session_provider=provider,
+    anti_replay=AntiReplayWindowFactory.build(),   # None (default) = disabled
+)
+```
+
+Handshake identity signing/verification needs no parameter here — `perform_pqc_handshake()`/
+`create_pqc_a2a_transport()` resolve it internally from
+`STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_*`/`STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_*` (unset on either
+side = disabled on that side), same `None`-means-env-default convention already used elsewhere
+in this package. This also protects `ContextualSecureRemoteA2aAgent`/`SecureSessionManager` and
+`sofia-client-secure`'s `secure_transport.py`, both of which go through
+`create_pqc_a2a_transport()` rather than `stls-core`'s `perform_pqc_client_handshake()` directly.
 
 ### Creating a Secure Card
 

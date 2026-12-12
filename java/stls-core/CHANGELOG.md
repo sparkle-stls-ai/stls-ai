@@ -10,6 +10,136 @@ package is the Java/JVM port.
 
 ---
 
+## [0.1.16] — 2026-12-12
+
+Ports issues #99 (long-term handshake identity), #106 (protocol version
+negotiation) and #100 (post-handshake anti-replay window) from
+`python/stls-core` 0.1.16 / `node/stls-core` 0.1.16. Cut straight to
+0.1.16, not 0.1.15 — this package has no 0.1.15 entry at all, because
+issue #105 (the Redis-backed `PendingChallengeCache` / identity-challenge
+cache, and its companion sync-Redis-I/O fix) was **not** ported here in
+this iteration; see "Not included" below. The version number tracks
+`python/stls-core`'s and `node/stls-core`'s release number per this
+package's own versioning policy (see README), not feature-for-feature
+parity — the same reasoning the 0.1.14 entry above already used to
+explain skipping 0.1.13.
+
+### Added
+- `ai.stls.core.handshake.HandshakeIdentity` — static utility for the
+  hybrid Ed25519 + ML-DSA-65 long-term handshake signature, full port of
+  `stls_core_handshake_identity.py` / `handshake-identity.ts`:
+  `ed25519GenerateKeypair`/`ed25519Sign`/`ed25519Verify`,
+  `mldsaGenerateKeypair`/`mldsaSign`/`mldsaVerify` (verify methods never
+  throw — malformed input returns `false`, matching Python/Node),
+  `buildHandshakeIdentityTranscript` (byte-for-byte identical
+  length-prefixed construction, cross-language verified — see below),
+  and `handshakeIdentityRequired()` (reads
+  `STLS_HANDSHAKE_IDENTITY_REQUIRED`). Built on BouncyCastle's
+  lightweight crypto API (`org.bouncycastle.crypto.params.MLDSAParameters`
+  / `Ed25519*Parameters`), not JCE `Signature` — same style as this
+  package's existing `PqcCrypto`. `bcprov-jdk18on` 1.87 (already pinned
+  for #94's ML-KEM) ships final FIPS 204 ML-DSA, confirmed by class
+  inspection before writing any code.
+- `HandshakeIdentitySigner`/`HandshakeIdentityVerifier` interfaces, and
+  `StaticPinnedKeySigner`/`StaticPinnedKeyVerifier` — full port of the
+  Python/Node static-pinned-key implementations. `StaticPinnedKeyVerifier`
+  requires **both** signatures to verify when both trusted keys are
+  configured (not "at least one passes"), matching the other two
+  languages' deliberately-strict hybrid contract. `fromEnv()` reads
+  `STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_ED25519`/`_MLDSA` (signer side) and
+  `STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_ED25519`/`_MLDSA` (verifier side).
+- `ai.stls.core.antireplay` (new top-level package, mirroring Node's flat
+  `anti-replay.ts` and Python's flat module) — `AntiReplayWindow`
+  interface (`CompletableFuture<Boolean> checkAndMark(sessionId, iv)`),
+  `InMemoryAntiReplayWindow` (`synchronized`, LRU + TTL, keyed on
+  `sessionId + ":" + hex(iv)`), `RedisAntiReplayWindow` (Lettuce,
+  single-round-trip atomic `SET NX EX`), `RedisAntiReplayWindowOptions`,
+  and `AntiReplayWindowFactory.build()` (reads
+  `STLS_ANTI_REPLAY_BACKEND` — `memory` default | `redis` —
+  `STLS_ANTI_REPLAY_WINDOW_SECONDS`, `STLS_ANTI_REPLAY_CACHE_MAX`,
+  `STLS_ANTI_REPLAY_REDIS_URL`/`_NAMESPACE`). Full port of
+  `stls_core_anti_replay.py` / `anti-replay.ts`+`anti-replay-redis.ts`.
+  Uses IV-based replay detection (not a sequence number) — same design
+  decision made for Python/Node, since it needs no wire-format change
+  and avoids cross-replica sequence-number coordination. Verified
+  against a real disposable `redis-server` process the test spawns
+  itself, including a two-replica-share-state case (two independent
+  `RedisAntiReplayWindow` instances against the same Redis, proving the
+  `SET NX` atomicity actually closes the race across processes).
+  `InMemoryAntiReplayWindow`'s LRU cap (`STLS_ANTI_REPLAY_CACHE_MAX`)
+  can evict an entry before its TTL expires under sustained load,
+  silently shrinking the effective replay-protection window below
+  `STLS_ANTI_REPLAY_WINDOW_SECONDS` — now logs a throttled
+  (one-per-10s) warning when that happens, same fix made identically
+  in Python/Node, following a GitHub review finding on #100.
+- `HandshakePqc.performPqcHandshake` extended with full version
+  negotiation (`StlsCoreConstants.SUPPORTED_PROTOCOL_VERSIONS`, highest
+  mutually-supported version wins, `PqcHandshakeError` on no overlap) and
+  identity signing (builds the transcript, signs it if a
+  `HandshakeIdentitySigner` is configured — explicit parameter or
+  `StaticPinnedKeySigner.fromEnv()` — else returns empty signatures).
+  `PqcHandshakeRequest` gained `supportedProtocols` (new trailing field;
+  a request with it `null`, e.g. from a pre-#106 caller, negotiates
+  `STLS_VERSION` "1.0" exactly as before); `PqcHandshakeResponse` gained
+  `identitySignatures` (new trailing field; both records are now
+  `@JsonInclude(NON_NULL)`). New `HandshakePqc.verifyPqcHandshakeIdentity`
+  and a matching check wired into `ClientHandshake.performPqcClientHandshake`
+  (rejects the handshake if a verifier is configured and the signature
+  is missing/invalid; separately rejects if `STLS_HANDSHAKE_IDENTITY_REQUIRED`
+  is set but the client has no trusted key configured) — both mirror
+  Python's/Node's client-side checks exactly.
+- Backward compatibility: both record changes added a field without
+  breaking existing callers — `PqcHandshakeRequest`'s 5-existing-arg call
+  sites were updated to pass `null` explicitly (2 in tests); 
+  `PqcHandshakeResponse` instead gained a secondary 9-arg constructor
+  defaulting `identitySignatures` to `Map.of()`, so none of its ~9
+  existing call sites needed changes (Jackson still targets the
+  canonical 10-arg constructor for deserialization). `performPqcHandshake`
+  and `PerformPqcClientHandshakeOptions` similarly gained
+  overloads/fields rather than changing any existing signature.
+- Cross-language verification: Ed25519 and ML-DSA-65 signatures produced
+  in each language were verified in both other languages (Java↔Python,
+  Java↔Node — Python↔Node had already been confirmed earlier), all 6
+  directions passing. Additionally ran two full real end-to-end wire
+  tests: a real Python client and a real Node client, each performing an
+  actual PQC handshake (with identity signing enabled) against a real
+  Java `com.sun.net.httpserver.HttpServer`-based server, both reaching
+  "2.0" version negotiation, valid identity signature verification, and
+  a full encrypt/decrypt round trip — the first time this package has
+  been proven wire-compatible with either sibling implementation for any
+  feature.
+- 34 new JUnit tests (`HandshakeIdentityTest` 18, `AntiReplayWindowTest`
+  11, `HandshakePqcIdentityTest` 5 — real client/server over
+  `HttpServer`, mirroring Node's V01-V06 checks). `HandshakeIdentityTest`
+  does not exercise `fromEnv()`/`handshakeIdentityRequired()` against
+  explicitly-set env values (only the ambient-unset default) — JDK 21
+  refuses the reflection needed to mutate `System.getenv()`
+  (`InaccessibleObjectException`, `java.base` does not open `java.util`
+  to the unnamed module, and no `--add-opens` is configured for this
+  module); unlike `AtRestCipher`, `HandshakeIdentity`'s `fromEnv()` takes
+  no overridable env-var-name parameter, by design, to keep its
+  signature identical to Python's/Node's. Full suite: 251 tests passing,
+  1 skipped (the pre-existing, unrelated `ArqitRealCloudEndToEndTest`
+  gate), up from 217 before this entry.
+- Unrelated gap closed along the way: `PostgresLoader` had never been
+  verified against a real PostgreSQL instance (flagged as a caveat in
+  its own Javadoc since the #94 port). `PostgresLoaderRealDbTest` (2
+  tests, skipped unless `AUTH_PG_DSN` is set, same gating pattern as
+  `ArqitRealCloudEndToEndTest`) now confirms the JDBC SQL and the
+  row-to-`KeyRecord` conversion (`TEXT[]` array columns, `JSONB`
+  metadata, `TIMESTAMPTZ` expiry, the `revoked` filter) round-trip
+  correctly against a real server. Full suite now 253 tests, 3 skipped.
+  Python's and Node's own `PostgresLoader`/`loaders-postgres.ts` remain
+  unverified against a real database.
+
+### Not included (by design, this iteration)
+- Issue #105 (Redis-backed `PendingChallengeCache` / identity-challenge
+  cache, and the sync-Redis-I/O fix that shipped alongside it in
+  `python/stls-core`/`node/stls-core` 0.1.15) — out of scope for this
+  iteration, which covers #99/#106/#100 only. Not yet started here.
+
+---
+
 ## [0.1.14] — 2026-12-11
 
 Continues the scaffold started for issue #94 (all increments below were

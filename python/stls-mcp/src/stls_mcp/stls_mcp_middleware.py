@@ -40,6 +40,8 @@ from typing import Any, Awaitable, Callable, MutableMapping
 
 from stls_core import HEADER_SESSION_ID, SessionCache, SessionCacheBase
 from stls_core.stls_core_crypto import StlsTransport
+from stls_core.stls_core_anti_replay import AntiReplayWindowBase
+from stls_core.stls_core_constants import ENVELOPE_IV
 
 from .stls_mcp_constants import ERR_SESSION_EXPIRED, MCP_PLAIN_PATH, MCP_STLS_PATH
 
@@ -99,6 +101,12 @@ class StlsMcpMiddleware:
                        (default: the MCP_PLAIN_PATH constant). Must match
                        the FastMCP constructor's streamable_http_path, for
                        the same reason as above.
+        anti_replay:   Optional AntiReplayWindowBase (issue #100). None
+                       (default) = disabled. Pass
+                       stls_core.AntiReplayWindowFactory.build() to
+                       enable. Checked AFTER transport.decrypt_json()
+                       succeeds, so only cryptographically authentic
+                       envelopes ever consume anti-replay tracking.
     """
 
     def __init__(
@@ -108,11 +116,13 @@ class StlsMcpMiddleware:
         *,
         stls_path: str = MCP_STLS_PATH,
         plain_path: str = MCP_PLAIN_PATH,
+        anti_replay: "AntiReplayWindowBase | None" = None,
     ) -> None:
         self._plain_app = plain_app
         self._session_cache = session_cache
         self._stls_path = stls_path
         self._plain_path = plain_path
+        self._anti_replay = anti_replay
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -163,6 +173,17 @@ class StlsMcpMiddleware:
             raise StlsMcpError(f"Decrypt failed: {exc}", status_code=400) from exc
         except Exception as exc:
             raise StlsMcpError(f"Invalid payload: {exc}", status_code=400) from exc
+
+        # Anti-replay check (issue #100) — AFTER decryption succeeds, so
+        # only a cryptographically authentic envelope's IV is tracked.
+        if self._anti_replay is not None:
+            import base64
+            iv = base64.b64decode(envelope[ENVELOPE_IV])
+            if not await self._anti_replay.check_and_mark(session_id, iv):
+                raise StlsMcpError(
+                    "Replay detected — this exact message has already been processed",
+                    status_code=400,
+                )
 
         plaintext_bytes = json.dumps(plaintext_payload).encode("utf-8")
 

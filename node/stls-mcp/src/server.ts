@@ -60,7 +60,7 @@ import {
   performHandshake,
   performPqcHandshake,
 } from "stls-core";
-import type { ApiKeyManager, AuthConfig, KeySessionProvider, PendingChallengeCacheBase } from "stls-core";
+import type { AntiReplayWindow, ApiKeyManager, AuthConfig, KeySessionProvider, PendingChallengeCacheBase } from "stls-core";
 
 import { MCP_PLAIN_PATH, MCP_STLS_PATH } from "./constants.js";
 import { encryptedHandler } from "./middleware.js";
@@ -127,6 +127,14 @@ export interface CreateSecureMcpAppOptions {
    * misconfiguration, not a valid "disable everything" state.
    */
   enableSecureEndpoint?: boolean;
+  /**
+   * Issue #100: anti-replay window shared with encryptedHandler(), to
+   * reject an encrypted message whose IV has already been seen for its
+   * session. undefined (default) = disabled, zero behavior change. Pass
+   * `await AntiReplayWindowFactory.build()` (memory, unless
+   * STLS_ANTI_REPLAY_BACKEND=redis) to enable it.
+   */
+  antiReplay?: AntiReplayWindow;
 }
 
 function normalizePath(pathname: string): string {
@@ -214,7 +222,7 @@ export async function createSecureMcpApp(
   let pqcHandshakeHandler: RequestHandler | null = null;
 
   if (enableSecureEndpoint) {
-    const stlsHandler = encryptedHandler(innerHandle, cache, { plainPath });
+    const stlsHandler = encryptedHandler(innerHandle, cache, { plainPath, antiReplay: options.antiReplay });
     guardedStls = wrapWithAuth(stlsHandler, {
       auth: options.auth,
       apiKeyManager: options.apiKeyManager,

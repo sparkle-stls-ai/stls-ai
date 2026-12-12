@@ -1,6 +1,7 @@
 package ai.stls.core;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 /**
  * Shared constants, a 1:1 port of
@@ -24,6 +25,24 @@ public final class StlsCoreConstants {
     }
 
     public static final String STLS_VERSION = "1.0";
+
+    /**
+     * Protocol version 2.0 (issues #99/#100/#106): a PQC handshake
+     * negotiated at this version or above carries a long-term identity
+     * signature over its transcript (see
+     * ai.stls.core.handshake.HandshakeIdentity). Anti-replay (issue
+     * #100) tracks the envelope's existing IV instead of adding a
+     * sequence-number field, so it needs no wire-format change and
+     * applies the same way regardless of the negotiated version (see
+     * ai.stls.core.antireplay.AntiReplayWindow). A session negotiated
+     * at "1.0" simply skips the identity signature — so an old
+     * client/server on either side of a rolling deploy keeps working
+     * unchanged.
+     */
+    public static final String STLS_VERSION_2_0 = "2.0";
+
+    /** Highest first is NOT the order here — negotiation iterates from the end. Port of node/stls-core's SUPPORTED_PROTOCOL_VERSIONS. */
+    public static final List<String> SUPPORTED_PROTOCOL_VERSIONS = List.of(STLS_VERSION, STLS_VERSION_2_0);
 
     // HTTP headers
     public static final String HEADER_SESSION_ID = "X-STLS-Session-ID";
@@ -66,6 +85,20 @@ public final class StlsCoreConstants {
     public static final String ENV_HTTP_RETRY_ATTEMPTS = "STLS_HTTP_RETRY_ATTEMPTS";
     public static final String ENV_HTTP_RETRY_BACKOFF_SECONDS = "STLS_HTTP_RETRY_BACKOFF_SECONDS";
     public static final String ENV_CORE_ATREST_KEY = "STLS_CORE_ATREST_KEY";
+
+    // Handshake long-term identity (issue #99) & version negotiation (#106)
+    public static final String ENV_HANDSHAKE_IDENTITY_REQUIRED = "STLS_HANDSHAKE_IDENTITY_REQUIRED";
+    public static final String ENV_HANDSHAKE_SIGNING_KEY_ED25519 = "STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_ED25519";
+    public static final String ENV_HANDSHAKE_SIGNING_KEY_MLDSA = "STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_MLDSA";
+    public static final String ENV_HANDSHAKE_TRUSTED_KEY_ED25519 = "STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_ED25519";
+    public static final String ENV_HANDSHAKE_TRUSTED_KEY_MLDSA = "STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_MLDSA";
+
+    // Anti-replay window (issue #100)
+    public static final String ENV_ANTI_REPLAY_BACKEND = "STLS_ANTI_REPLAY_BACKEND";
+    public static final String ENV_ANTI_REPLAY_WINDOW_SECONDS = "STLS_ANTI_REPLAY_WINDOW_SECONDS";
+    public static final String ENV_ANTI_REPLAY_REDIS_URL = "STLS_ANTI_REPLAY_REDIS_URL";
+    public static final String ENV_ANTI_REPLAY_REDIS_NAMESPACE = "STLS_ANTI_REPLAY_REDIS_NAMESPACE";
+    public static final String ENV_ANTI_REPLAY_CACHE_MAX = "STLS_ANTI_REPLAY_CACHE_MAX";
 
     // STLS handshake endpoints
     public static final String HANDSHAKE_PATH = "/stls/handshake";

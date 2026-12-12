@@ -143,6 +143,9 @@ public final class ClientHandshake {
 
         String handshakePath = options.handshakePath() != null ? options.handshakePath() : HANDSHAKE_PQC_PATH;
         HttpClient httpClient = options.httpClient() != null ? options.httpClient() : HttpClient.newHttpClient();
+        HandshakeIdentityVerifier identityVerifier = options.identityVerifier() != null
+                ? options.identityVerifier()
+                : StaticPinnedKeyVerifier.fromEnv().orElse(null);
 
         // 1. Generate X25519 + ML-KEM-768 keypairs client-side.
         KeyProviderClientPqc pqcClient = new KeyProviderClientPqc();
@@ -206,6 +209,23 @@ public final class ClientHandshake {
                             throw new StlsHandshakeFailed(
                                     "PQC proof of possession invalid — the server did not derive the same " +
                                             "session_key. Possible attack or misconfiguration. Handshake rejected for safety.");
+                        }
+
+                        // 5b. Verify the server's long-term identity signature (issue #99) —
+                        // closes the active-MITM gap the proof above cannot close (see
+                        // HandshakePqc.verifyPqcHandshakeIdentity()'s Javadoc). Fails closed
+                        // only if a verifier is actually configured, OR if REQUIRED is set —
+                        // an unconfigured client with REQUIRED unset keeps today's behavior
+                        // exactly (no verifier, no check, same as before #99).
+                        if (!HandshakePqc.verifyPqcHandshakeIdentity(pqcResponse, nonce, identityVerifier)) {
+                            throw new StlsHandshakeFailed(
+                                    "Server's long-term identity signature is missing or invalid — " +
+                                            "possible active MITM. Handshake rejected for safety.");
+                        }
+                        if (identityVerifier == null && HandshakeIdentity.handshakeIdentityRequired()) {
+                            throw new StlsHandshakeFailed(
+                                    "STLS_HANDSHAKE_IDENTITY_REQUIRED is set but this client has no trusted " +
+                                            "key configured (STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_*)");
                         }
 
                         StlsTransport transport = new StlsTransport(sessionKey, pqcResponse.sessionId(), options.direction());

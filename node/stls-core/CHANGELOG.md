@@ -9,6 +9,54 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.16] — 2026-12-12
+
+1:1 port of [`python/stls-core` 0.1.16](../../python/stls-core/CHANGELOG.md) (issues #99, #106, #100).
+
+### Added
+- `handshake-identity.ts` — long-term handshake identity (issue #99):
+  hybrid Ed25519 + ML-DSA-65 (`@noble/curves` + `@noble/post-quantum`,
+  same libraries `providers/pqc.ts` already uses for the KEM side)
+  signature over the PQC handshake transcript, closing the active-MITM
+  gap the ephemeral-session HMAC proof cannot close.
+  `HandshakeIdentitySigner`/`HandshakeIdentityVerifier` interfaces,
+  `StaticPinnedKeySigner`/`StaticPinnedKeyVerifier` (default
+  static-pinned-key implementation), `buildHandshakeIdentityTranscript()`,
+  `handshakeIdentityRequired()`. Verified cross-language interoperable
+  with the Python side both directions (a signature produced by either
+  implementation verifies correctly on the other).
+- `PQCHandshakeRequest.supported_protocols` / negotiated
+  `PQCHandshakeResponse.protocol` (issue #106): `performPqcHandshake()`
+  negotiates the highest protocol version both sides declare, instead
+  of a fixed `"1.0"`. `STLS_VERSION_2_0` / `SUPPORTED_PROTOCOL_VERSIONS`
+  added to `constants.ts`.
+- `anti-replay.ts` / `anti-replay-redis.ts` — anti-replay window for
+  post-handshake traffic (issue #100): rejects an encrypted envelope
+  whose IV has already been seen, within a bounded window, for the
+  same session. Tracks the envelope's existing IV (no wire-format
+  change) rather than a new sequence number, to avoid a cross-replica
+  counter-coordination race. `InMemoryAntiReplayWindow` (LRU + TTL),
+  `RedisAntiReplayWindow` (atomic `SET NX EX`), `AntiReplayWindowFactory`.
+  Checked by `stls-mcp`'s `encryptedHandler()` AFTER `decryptJson()` has
+  already confirmed the envelope is cryptographically authentic.
+- `performPqcHandshake()`'s third parameter is now an options object
+  (`{ direction?, identitySigner? }`) instead of a positional
+  `direction` — the only real caller (`stls-mcp`'s handshake route) passed
+  neither, so this is not a breaking change in practice.
+- `verifyPqcHandshakeIdentity()` (`handshake-pqc.ts`) and
+  `performPqcClientHandshake()`'s new `identityVerifier` option
+  (`client-handshake.ts`) — client-side verification of #99's signature.
+- 3 new smoke-test files: `handshake-identity.smoke.ts` (15 checks),
+  `handshake-pqc-identity.smoke.ts` (6 checks, integration through the
+  real `performPqcHandshake()`), `anti-replay.smoke.ts` (11 checks,
+  memory + Redis, including a two-replica race test).
+- Follow-up fix (GitHub review of #100): `InMemoryAntiReplayWindow`'s
+  LRU cap (`STLS_ANTI_REPLAY_CACHE_MAX`) could silently evict an entry
+  before its TTL expired under sustained load, shrinking the effective
+  replay-protection window below `STLS_ANTI_REPLAY_WINDOW_SECONDS` with
+  no signal to the operator. Now logs a throttled (one per 10s) warning
+  when that happens, same fix made identically in Python and Java.
+
 ## [0.1.15] — 2026-12-12
 
 1:1 port of [`python/stls-core` 0.1.15](../../python/stls-core/CHANGELOG.md) (issue #105).

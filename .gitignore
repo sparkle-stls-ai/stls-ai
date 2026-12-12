@@ -35,6 +35,13 @@ samples/peer/20_operator_identity_federation/governing_authority_public.json
 samples/peer/20_operator_identity_federation/helios_identity.json
 samples/peer/20_operator_identity_federation/meridian_identity.json
 
+# 21_server_protocol_hardening / 21_client_protocol_hardening: generated
+# by bootstrap_keys.py — server_keys.json holds the server's PRIVATE
+# Ed25519+ML-DSA-65 signing keys, client_keys.json the matching public
+# trusted keys — run the script locally instead of committing its output.
+samples/server/21_server_protocol_hardening/server_keys.json
+samples/client/21_client_protocol_hardening/client_keys.json
+
 # Internal Server
 samples/server/server*
 samples/server/wheels

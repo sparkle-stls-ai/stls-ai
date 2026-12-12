@@ -147,6 +147,7 @@ async def perform_pqc_client_handshake(
     client_id: str,
     handshake_path: str = HANDSHAKE_PQC_PATH,
     httpx_client: httpx.AsyncClient | None = None,
+    identity_verifier: "HandshakeIdentityVerifier | None" = None,
 ) -> tuple[str, StlsTransport]:
     """
     Performs the PQC STLS handshake against the server (X25519 + ML-KEM-768).
@@ -173,6 +174,16 @@ async def perform_pqc_client_handshake(
         handshake_path: path of the PQC endpoint (default "/stls/pqc/handshake").
         httpx_client:   optional httpx client to reuse; if None, a
                         temporary one is created.
+        identity_verifier: issue #99 — verifies the server's long-term
+                        identity signature. None (default) reads
+                        StaticPinnedKeyVerifier.from_env() (same
+                        None-means-env-default convention as
+                        PendingChallengeCacheFactory.build()) — if
+                        neither trusted-key env var is set, that's also
+                        None, and no verification happens unless
+                        STLS_HANDSHAKE_IDENTITY_REQUIRED=true, in which
+                        case the handshake is refused outright instead
+                        of silently proceeding unauthenticated.
 
     Returns:
         (session_id, transport): session_id to use in X-STLS-Session-ID,
@@ -180,15 +191,22 @@ async def perform_pqc_client_handshake(
 
     Raises:
         StlsHandshakeFailed: if the HTTP handshake fails, the proof is
-                             invalid, or liboqs is not installed/compatible.
+                             invalid, the server's long-term identity
+                             signature fails verification (or is
+                             missing while required), or liboqs is not
+                             installed/compatible.
     """
     try:
-        from .stls_core_handshake_pqc import PQCHandshakeRequest, PQCHandshakeResponse, verify_pqc_handshake_proof
+        from .stls_core_handshake_pqc import PQCHandshakeRequest, PQCHandshakeResponse, verify_pqc_handshake_proof, verify_pqc_handshake_identity
+        from .stls_core_handshake_identity import StaticPinnedKeyVerifier, handshake_identity_required
         from .providers.stls_core_providers_pqc import KeyProviderClientPQC
     except ImportError as exc:
         raise StlsHandshakeFailed(
             f"perform_pqc_client_handshake requires liboqs-python: {exc}"
         ) from exc
+
+    if identity_verifier is None:
+        identity_verifier = StaticPinnedKeyVerifier.from_env()
 
     # 1. Generate X25519 + ML-KEM-768 keypairs client-side
     pqc_client = KeyProviderClientPQC()
@@ -254,6 +272,23 @@ async def perform_pqc_client_handshake(
                 "Invalid PQC proof of possession — the server did not derive "
                 "the same session_key. Possible attack or misconfiguration. "
                 "Handshake rejected for safety."
+            )
+
+        # 5b. Verify the server's long-term identity signature (issue #99) —
+        # closes the active-MITM gap the proof above cannot close (see
+        # verify_pqc_handshake_identity()'s docstring). Fails closed only
+        # if a verifier is actually configured, OR if REQUIRED is set —
+        # an unconfigured client with REQUIRED unset keeps today's
+        # behavior exactly (no verifier, no check, same as before #99).
+        if not verify_pqc_handshake_identity(response, nonce, identity_verifier):
+            raise StlsHandshakeFailed(
+                "Server's long-term identity signature is missing or invalid "
+                "— possible active MITM. Handshake rejected for safety."
+            )
+        if identity_verifier is None and handshake_identity_required():
+            raise StlsHandshakeFailed(
+                "STLS_HANDSHAKE_IDENTITY_REQUIRED is set but this client has "
+                "no trusted key configured (STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_*)"
             )
     finally:
         pqc_client.stop()  # zero out private keys (best-effort)

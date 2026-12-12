@@ -19,21 +19,34 @@ public record PerformPqcClientHandshakeOptions(
         /** Defaults to a fresh {@code HttpClient.newHttpClient()} when null. */
         HttpClient httpClient,
         /** See {@link ai.stls.core.crypto.StlsTransport}'s own docstring on direction. */
-        StlsDirection direction) {
+        StlsDirection direction,
+        /**
+         * Issue #99: verifies the server's long-term identity signature.
+         * null (default) reads {@link StaticPinnedKeyVerifier#fromEnv}
+         * — if neither trusted-key env var is set, that resolves to
+         * empty too, and no verification happens unless
+         * {@code STLS_HANDSHAKE_IDENTITY_REQUIRED=true}, in which case
+         * the handshake is refused instead of proceeding unauthenticated.
+         */
+        HandshakeIdentityVerifier identityVerifier) {
 
     public static PerformPqcClientHandshakeOptions of(String clientId) {
-        return new PerformPqcClientHandshakeOptions(clientId, null, null, null);
+        return new PerformPqcClientHandshakeOptions(clientId, null, null, null, null);
     }
 
     public PerformPqcClientHandshakeOptions withHandshakePath(String handshakePath) {
-        return new PerformPqcClientHandshakeOptions(clientId, handshakePath, httpClient, direction);
+        return new PerformPqcClientHandshakeOptions(clientId, handshakePath, httpClient, direction, identityVerifier);
     }
 
     public PerformPqcClientHandshakeOptions withHttpClient(HttpClient httpClient) {
-        return new PerformPqcClientHandshakeOptions(clientId, handshakePath, httpClient, direction);
+        return new PerformPqcClientHandshakeOptions(clientId, handshakePath, httpClient, direction, identityVerifier);
     }
 
     public PerformPqcClientHandshakeOptions withDirection(StlsDirection direction) {
-        return new PerformPqcClientHandshakeOptions(clientId, handshakePath, httpClient, direction);
+        return new PerformPqcClientHandshakeOptions(clientId, handshakePath, httpClient, direction, identityVerifier);
+    }
+
+    public PerformPqcClientHandshakeOptions withIdentityVerifier(HandshakeIdentityVerifier identityVerifier) {
+        return new PerformPqcClientHandshakeOptions(clientId, handshakePath, httpClient, direction, identityVerifier);
     }
 }
