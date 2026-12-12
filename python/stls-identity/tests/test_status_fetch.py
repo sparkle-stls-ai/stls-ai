@@ -4,18 +4,25 @@ the Verifier-side inverse of StatusListManager.publish(), promoted from
 samples/server/sofia-admin's tools_identity.py (used there 3x in
 production) while scoping issue #15's follow-up (#45).
 
-Uses a real local HTTP server (stdlib http.server, a real socket, real
-TCP) rather than a mock — same "real infra over stubs" discipline as
-the rest of this package's tests, with zero new test dependencies.
+Issue #101 (security) rewrote these: fetch_status_bit() now requires
+https and pins its real connection to a resolved address it has
+checked itself (DNS-rebinding-safe), rejects redirects outright, and
+caps the response size — all BEFORE the old happy-path tests' real
+loopback HTTP server would even be reachable (loopback is exactly one
+of the things this guard now refuses to connect to, by design). Tests
+below therefore use httpx.MockTransport against a real, public,
+intentionally-stable hostname (example.com) to exercise the actual
+HTTP-response-handling logic deterministically, with the one
+remaining real-network dependency being plain DNS resolution of that
+hostname — not its content, which the mock fully controls.
 """
 
 import base64
 import datetime as dt
 import gzip
-import http.server
 import json
-import threading
 
+import httpx
 import pytest
 
 from stls_identity import (
@@ -25,6 +32,9 @@ from stls_identity import (
     fetch_remote_credential_status,
     fetch_status_bit,
 )
+from stls_identity.stls_id_status import MAX_STATUS_LIST_RESPONSE_BYTES, _resolve_safe_address
+
+_SAFE_URL = "https://example.com/status-list"  # DNS only — body is mocked below
 
 
 def _bitstring_with_bit_set(index: int, total_bytes: int = 4) -> bytes:
@@ -38,69 +48,101 @@ def _encode(raw: bytes) -> str:
     return base64.urlsafe_b64encode(gzip.compress(raw)).decode("ascii")
 
 
-class _StatusListHandler(http.server.BaseHTTPRequestHandler):
-    encoded_list = ""
+def _json_transport(body: dict | None, *, status_code: int = 200) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = b"" if body is None else json.dumps(body).encode("utf-8")
+        return httpx.Response(status_code, content=content)
 
-    def do_GET(self):
-        body = json.dumps({"encodedList": self.encoded_list}).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *_args):
-        pass  # keep test output quiet
+    return httpx.MockTransport(handler)
 
 
-@pytest.fixture
-def status_list_server():
-    servers: list[http.server.HTTPServer] = []
+def _oversized_transport() -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"x" * (MAX_STATUS_LIST_RESPONSE_BYTES + 1))
 
-    def _start(encoded_list: str) -> str:
-        handler_cls = type("_Handler", (_StatusListHandler,), {"encoded_list": encoded_list})
-        server = http.server.HTTPServer(("127.0.0.1", 0), handler_cls)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        servers.append(server)
-        return f"http://127.0.0.1:{server.server_port}/status-list"
-
-    yield _start
-
-    for server in servers:
-        server.shutdown()
+    return httpx.MockTransport(handler)
 
 
-async def test_fetch_status_bit_true_when_bit_set(status_list_server):
-    url = status_list_server(_encode(_bitstring_with_bit_set(index=10)))
+async def test_fetch_status_bit_true_when_bit_set():
+    transport = _json_transport({"encodedList": _encode(_bitstring_with_bit_set(index=10))})
 
-    assert await fetch_status_bit(url, 10) is True
-    assert await fetch_status_bit(url, 11) is False
+    assert await fetch_status_bit(_SAFE_URL, 10, transport=transport) is True
+    assert await fetch_status_bit(_SAFE_URL, 11, transport=transport) is False
 
 
-async def test_fetch_status_bit_raises_on_missing_encoded_list(status_list_server):
-    url = status_list_server("")
+async def test_fetch_status_bit_raises_on_missing_encoded_list():
+    transport = _json_transport({"encodedList": ""})
 
     with pytest.raises(ValueError, match="empty or missing"):
-        await fetch_status_bit(url, 0)
+        await fetch_status_bit(_SAFE_URL, 0, transport=transport)
 
 
-async def test_fetch_status_bit_raises_on_unreachable_url():
-    with pytest.raises(Exception):
-        await fetch_status_bit("http://127.0.0.1:1/unreachable", 0)
+async def test_fetch_status_bit_raises_on_http_error_status():
+    transport = _json_transport(None, status_code=500)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await fetch_status_bit(_SAFE_URL, 0, transport=transport)
 
 
-async def test_fetch_remote_credential_status_reads_url_and_index_from_credential(status_list_server):
-    url = status_list_server(_encode(_bitstring_with_bit_set(index=3)))
+async def test_fetch_status_bit_rejects_redirect_instead_of_following():
+    transport = _json_transport(None, status_code=302)
+
+    with pytest.raises(ValueError, match="redirect"):
+        await fetch_status_bit(_SAFE_URL, 0, transport=transport)
+
+
+async def test_fetch_status_bit_rejects_oversized_response():
+    with pytest.raises(ValueError, match="exceeds"):
+        await fetch_status_bit(_SAFE_URL, 0, transport=_oversized_transport())
+
+
+async def test_fetch_status_bit_rejects_non_https_scheme():
+    with pytest.raises(ValueError, match="https required"):
+        await fetch_status_bit("http://example.com/status-list", 0)
+
+
+@pytest.mark.parametrize("bad_host", ["127.0.0.1", "localhost", "169.254.169.254"])
+async def test_resolve_safe_address_rejects_non_public_hosts(bad_host):
+    with pytest.raises(ValueError, match="non-public address"):
+        await _resolve_safe_address(bad_host)
+
+
+async def test_fetch_status_bit_rejects_loopback_host_before_any_request():
+    """The SSRF guard runs BEFORE the (mocked) transport is ever
+    reached — passing a transport here proves the rejection comes from
+    the address check, not from an actual connection attempt."""
+    with pytest.raises(ValueError, match="non-public address"):
+        await fetch_status_bit(
+            "https://127.0.0.1/status-list", 0, transport=_json_transport({"encodedList": "x"}),
+        )
+
+
+async def test_fetch_remote_credential_status_reads_url_and_index_from_credential(monkeypatch):
+    """fetch_remote_credential_status() is a thin wrapper that pulls
+    url/index off the credential — verified here by substituting
+    fetch_status_bit() itself, so this test doesn't also have to carry
+    the SSRF-guarded real-fetch machinery exercised above."""
+    seen = {}
+
+    async def _fake_fetch_status_bit(url, index, **_kwargs):
+        seen["url"] = url
+        seen["index"] = index
+        return True
+
+    import stls_identity.stls_id_status as status_module
+
+    monkeypatch.setattr(status_module, "fetch_status_bit", _fake_fetch_status_bit)
 
     credential = NetworkAuthorityCredential(
         id="urn:uuid:1", issuer="did:web:ga.example", valid_from=dt.datetime.now(dt.timezone.utc),
         credential_subject=CredentialSubject(id="did:web:agent", client_id="c1"),
         credential_status=CredentialStatus(
-            id=f"{url}#3", status_list_index=3, status_list_credential=url,
+            id=f"{_SAFE_URL}#3", status_list_index=3, status_list_credential=_SAFE_URL,
         ),
     )
 
     fetch_time, is_revoked = await fetch_remote_credential_status(credential)
 
+    assert seen == {"url": _SAFE_URL, "index": 3}
     assert is_revoked is True
     assert (dt.datetime.now(dt.timezone.utc) - fetch_time).total_seconds() < 5

@@ -139,6 +139,21 @@ class Sentinel:
         if is_revoked:
             raise CredentialVerificationError("credential revoked")
 
+    async def verify_signature_and_window(self, credential: VerifiableCredential) -> None:
+        """The two checks from verify() that need NOTHING but the
+        credential itself — no revocation-status fetch. Split out
+        (issue #101) so a caller that still has to perform that fetch
+        itself (e.g. RequestPresentationVerifier, which fetches
+        `credential.credential_status.status_list_credential` over
+        HTTP) can run this FIRST and fetch only afterward: an
+        unsigned/forged credential never reaches the network call at
+        all, instead of the fetch happening on attacker-controlled,
+        not-yet-verified content. verify() below composes this with
+        verify_not_revoked() for a caller that already has the fetch
+        result in hand and wants the previous all-in-one behavior."""
+        self.verify_validity_window(credential)
+        await self.verify_signature(credential)
+
     async def verify(
         self,
         credential: VerifiableCredential,
@@ -149,8 +164,7 @@ class Sentinel:
         """Full check, in fail-fast order: cheapest/least-sensitive first,
         signature before trusting any other field, exactly like verifying
         HMAC before decrypting in the existing transport pipeline."""
-        self.verify_validity_window(credential)
-        await self.verify_signature(credential)
+        await self.verify_signature_and_window(credential)
         await self.verify_not_revoked(
             credential,
             status_bitstring_fetch_time=status_bitstring_fetch_time,

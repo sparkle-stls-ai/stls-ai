@@ -150,6 +150,23 @@ export class Sentinel {
   }
 
   /**
+   * The two checks from verify() that need NOTHING but the credential
+   * itself — no revocation-status fetch. Split out (issue #101) so a
+   * caller that still has to perform that fetch itself (e.g.
+   * RequestPresentationVerifier, which fetches
+   * `credential.credentialStatus.statusListCredential` over HTTP) can
+   * run this FIRST and fetch only afterward: an unsigned/forged
+   * credential never reaches the network call at all, instead of the
+   * fetch happening on attacker-controlled, not-yet-verified content.
+   * verify() below composes this with verifyNotRevoked() for a caller
+   * that already has the fetch result in hand.
+   */
+  async verifySignatureAndWindow(credential: VerifiableCredential): Promise<void> {
+    this.verifyValidityWindow(credential);
+    await this.verifySignature(credential);
+  }
+
+  /**
    * Full check, in fail-fast order: cheapest/least-sensitive first,
    * signature before trusting any other field.
    */
@@ -157,8 +174,7 @@ export class Sentinel {
     credential: VerifiableCredential,
     options: { statusBitstringFetchTime: Date; isRevoked: boolean },
   ): Promise<void> {
-    this.verifyValidityWindow(credential);
-    await this.verifySignature(credential);
+    await this.verifySignatureAndWindow(credential);
     this.verifyNotRevoked(credential, options);
   }
 

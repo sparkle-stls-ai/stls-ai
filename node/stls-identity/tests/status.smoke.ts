@@ -2,15 +2,143 @@
  * status.smoke.ts
  * ----------------
  * Node mirror of python/stls-identity/tests/test_status_list_redis.py +
- * test_status_fetch.py. Needs a real Redis (same reasoning as the
- * Python suite: the Lua atomic-bit-set script and SETBIT/GETBIT
- * semantics can't be faithfully exercised by an in-memory stub) —
- * skipped with a clear message if TEST_REDIS_URL isn't set.
+ * test_status_fetch.py. The Redis-backed tests need a real Redis (same
+ * reasoning as the Python suite: the Lua atomic-bit-set script and
+ * SETBIT/GETBIT semantics can't be faithfully exercised by an in-memory
+ * stub) — skipped with a clear message if TEST_REDIS_URL isn't set.
+ *
+ * The fetchStatusBit() SSRF-guard tests (issue #101) need no Redis and
+ * always run: they use a real public hostname (example.com) so DNS
+ * resolution and the guard's address checks are genuinely exercised,
+ * with the HTTP layer itself faked via an injected `requestFn` — a
+ * real loopback HTTP server, as this file used before #101, is no
+ * longer usable here since the guard now rejects loopback addresses by
+ * design.
  */
 
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { gzipSync } from "node:zlib";
 import { createClient } from "redis";
-import { StatusListManager, fetchStatusBit } from "../src/status.js";
+import { StatusListManager, fetchStatusBit, isPublicAddress, assertHostResolvesToPublicAddress } from "../src/status.js";
+
+const SAFE_URL = "https://example.com/status-list";
+
+class FakeClientRequest extends EventEmitter {
+  destroy(): void {}
+  end(): void {}
+}
+
+/** Builds a requestFn that never touches the network, responding as scripted. */
+function fakeRequestFn(statusCode: number, body: Buffer | Buffer[]) {
+  const chunks = Array.isArray(body) ? body : [body];
+  return (_options: unknown, callback: (res: EventEmitter & { statusCode: number; resume: () => void }) => void) => {
+    const req = new FakeClientRequest();
+    const res = Object.assign(new EventEmitter(), { statusCode, resume: () => {} }) as EventEmitter & {
+      statusCode: number;
+      resume: () => void;
+    };
+    queueMicrotask(() => {
+      callback(res);
+      queueMicrotask(() => {
+        for (const chunk of chunks) res.emit("data", chunk);
+        res.emit("end");
+      });
+    });
+    return req as unknown as ReturnType<typeof import("node:https").request>;
+  };
+}
+
+function gzipBase64(buf: Buffer): string {
+  return gzipSync(buf).toString("base64url");
+}
+
+// --- fetchStatusBit() SSRF-guard tests (issue #101) — always run ------
+
+// T10 — isPublicAddress() rejects loopback/private/metadata/multicast,
+// accepts a real public address
+{
+  assert.equal(isPublicAddress("127.0.0.1"), false);
+  assert.equal(isPublicAddress("169.254.169.254"), false);
+  assert.equal(isPublicAddress("10.1.2.3"), false);
+  assert.equal(isPublicAddress("::1"), false);
+  assert.equal(isPublicAddress("fe80::1"), false);
+  assert.equal(isPublicAddress("8.8.8.8"), true);
+  console.log("OK: T10 isPublicAddress() blocklist");
+}
+
+// T11 — assertHostResolvesToPublicAddress() rejects loopback/localhost
+// BEFORE any request is made
+{
+  await assert.rejects(() => assertHostResolvesToPublicAddress("localhost"));
+  await assert.rejects(() => assertHostResolvesToPublicAddress("127.0.0.1"));
+  console.log("OK: T11 assertHostResolvesToPublicAddress() rejects non-public hosts");
+}
+
+// T12 — fetchStatusBit() rejects a non-https scheme before any request
+{
+  const requestFn = fakeRequestFn(200, Buffer.from("{}"));
+  let called = false;
+  const tripwire = ((...args: Parameters<typeof requestFn>) => {
+    called = true;
+    return requestFn(...args);
+  }) as typeof requestFn;
+  await assert.rejects(() => fetchStatusBit("http://example.com/status-list", 0, { requestFn: tripwire }));
+  assert.equal(called, false);
+  console.log("OK: T12 fetchStatusBit() rejects non-https scheme without ever calling requestFn");
+}
+
+// T13 — fetchStatusBit() rejects a loopback URL before any request
+{
+  const requestFn = fakeRequestFn(200, Buffer.from("{}"));
+  let called = false;
+  const tripwire = ((...args: Parameters<typeof requestFn>) => {
+    called = true;
+    return requestFn(...args);
+  }) as typeof requestFn;
+  await assert.rejects(() => fetchStatusBit("https://127.0.0.1/status-list", 0, { requestFn: tripwire }));
+  assert.equal(called, false);
+  console.log("OK: T13 fetchStatusBit() rejects loopback host without ever calling requestFn");
+}
+
+// T14 — fetchStatusBit() rejects a redirect instead of following it
+{
+  const requestFn = fakeRequestFn(302, Buffer.from(""));
+  await assert.rejects(() => fetchStatusBit(SAFE_URL, 0, { requestFn }));
+  console.log("OK: T14 fetchStatusBit() rejects a redirect instead of following it");
+}
+
+// T15 — fetchStatusBit() rejects an oversized response
+{
+  const oversized = Buffer.alloc(10 * 1024 * 1024 + 1, 0x20);
+  const requestFn = fakeRequestFn(200, [oversized]);
+  await assert.rejects(() => fetchStatusBit(SAFE_URL, 0, { requestFn }));
+  console.log("OK: T15 fetchStatusBit() rejects an oversized response");
+}
+
+// T16 — fetchStatusBit() rejects a response with a missing encodedList
+{
+  const requestFn = fakeRequestFn(200, Buffer.from(JSON.stringify({})));
+  await assert.rejects(() => fetchStatusBit(SAFE_URL, 0, { requestFn }));
+  console.log("OK: T16 fetchStatusBit() rejects a missing encodedList");
+}
+
+// T17 — fetchStatusBit() happy path: correctly decodes a set and an
+// unset bit, and a bit beyond the bitstring's length, through the
+// faked HTTP layer
+{
+  const raw = Buffer.alloc(13, 0); // 100 bits' worth, byte 12 = index 96-103
+  raw[0] |= 1 << (7 - 5); // bit 5 set
+  raw[12] |= 1 << (7 - 4); // bit 100 set
+  const encodedList = gzipBase64(raw);
+  const requestFn = fakeRequestFn(200, Buffer.from(JSON.stringify({ encodedList })));
+
+  assert.equal(await fetchStatusBit(SAFE_URL, 5, { requestFn }), true);
+  assert.equal(await fetchStatusBit(SAFE_URL, 100, { requestFn }), true);
+  assert.equal(await fetchStatusBit(SAFE_URL, 6, { requestFn }), false);
+  assert.equal(await fetchStatusBit(SAFE_URL, 9999, { requestFn }), false);
+  console.log("OK: T17 fetchStatusBit() decodes set/unset/out-of-range bits via faked transport");
+}
 
 const url = process.env.TEST_REDIS_URL;
 
@@ -51,28 +179,18 @@ if (!url) {
   }
 
   // T04 — publish() produces a gzip+base64url bitstring that
-  // fetchStatusBit() (via a throwaway local HTTP server) decodes
-  // correctly for both a set and an unset bit.
+  // fetchStatusBit() decodes correctly for both a set and an unset bit.
+  // Transport is faked (see T10-T17 above) rather than a real loopback
+  // HTTP server, which the SSRF guard added in #101 now rejects.
   {
     const { encodedList } = await manager.publish();
+    const requestFn = fakeRequestFn(200, Buffer.from(JSON.stringify({ encodedList })));
 
-    const http = await import("node:http");
-    const server = http.createServer((req, res) => {
-      res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ encodedList }));
-    });
-    await new Promise<void>((resolve) => server.listen(0, resolve));
-    const address = server.address();
-    const port = typeof address === "object" && address ? address.port : 0;
-    const base = `http://127.0.0.1:${port}/status-list`;
-
-    assert.equal(await fetchStatusBit(base, 5), true); // revoked in T02
-    assert.equal(await fetchStatusBit(base, 100), true); // revoked in T03
-    assert.equal(await fetchStatusBit(base, 6), false); // never touched
-    assert.equal(await fetchStatusBit(base, 9999), false); // beyond the bitstring's length
-
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    console.log("OK: T04 publish() + fetchStatusBit() round-trip over HTTP");
+    assert.equal(await fetchStatusBit(SAFE_URL, 5, { requestFn }), true); // revoked in T02
+    assert.equal(await fetchStatusBit(SAFE_URL, 100, { requestFn }), true); // revoked in T03
+    assert.equal(await fetchStatusBit(SAFE_URL, 6, { requestFn }), false); // never touched
+    assert.equal(await fetchStatusBit(SAFE_URL, 9999, { requestFn }), false); // beyond the bitstring's length
+    console.log("OK: T04 publish() + fetchStatusBit() round-trip via faked transport");
   }
 
   // Clean up only the two keys this test created — never flush the

@@ -16,9 +16,12 @@ import json
 import uuid
 
 from stls_identity import (
+    CredentialStatus,
+    CredentialSubject,
     DelegationManager,
     IdentityManager,
     InMemoryIdentityKeystore,
+    NetworkAuthorityCredential,
     PRESENTATION_HEADER,
     RequestPresentationVerifier,
     Sentinel,
@@ -220,6 +223,56 @@ async def test_revoked_credential_is_rejected():
 
     assert result.ok is False
     assert "revoked" in result.error
+
+
+async def test_forged_credential_is_rejected_without_ever_calling_status_resolver():
+    """Issue #101: verify_presentation_proof() only proves the
+    PRESENTATION wrapper is signed by a real, recognized holder key —
+    it says nothing about the embedded credential's own issuer
+    signature. A holder can wrap a totally self-crafted, unsigned
+    credential (here: `proof` left unset) carrying an arbitrary
+    `credential_status.status_list_credential`, sign the wrapper with
+    its OWN real key, and have `verify_presentation_proof` pass. Before
+    this fix, the HTTP status fetch ran before that forgery was ever
+    caught; now the signature check must run first, so the resolver
+    (which would be the thing performing a real network fetch, and the
+    actual SSRF primitive) must never be invoked at all here."""
+    s = await _scenario()
+    challenge = str(uuid.uuid4())
+
+    forged = NetworkAuthorityCredential(
+        id="urn:uuid:forged",
+        issuer=s.authority_did,
+        valid_from=dt.datetime.now(dt.timezone.utc),
+        credential_subject=CredentialSubject(id=s.grantor_doc.id, client_id="sparkle-agent-099"),
+        credential_status=CredentialStatus(
+            id="https://attacker.example/status#0",
+            status_list_index=0,
+            status_list_credential="https://attacker.example/status",
+        ),
+        # No .proof set — this credential was never actually signed by
+        # the Authority, only self-crafted by the holder presenting it.
+    )
+    vp = build_verifiable_presentation(
+        holder_did=s.grantor_doc.id, holder_signing_key=s.grantor_key,
+        holder_verification_method_id=s.grantor_vm_id,
+        credentials=[forged], challenge=challenge,
+    )
+
+    resolver_called = False
+
+    async def _tripwire(credential):
+        nonlocal resolver_called
+        resolver_called = True
+        return dt.datetime.now(dt.timezone.utc), False
+
+    verifier = RequestPresentationVerifier(s.sentinel, status_resolver=_tripwire)
+
+    result = await verifier.verify_request(_FakeRequest(_header_for(vp)), challenge=challenge)
+
+    assert result.ok is False
+    assert "unsigned" in result.error
+    assert resolver_called is False
 
 
 async def test_missing_header_is_rejected():
