@@ -26,6 +26,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `time.monotonic()`'s origin is arbitrary per process. No behavior
   change on the default in-memory backend.
 
+- All three `PendingChallengeCacheBase` calls in
+  `_check_identity_async()` are now `await`ed (stls-core#105) —
+  required once `stls_core.PendingChallengeCacheFactory.build()` can
+  return a Redis-backed instance whose `issue()`/`pop()`/
+  `restore_if_absent()` do real (now async) network I/O.
+
 ### Dependencies
 - `stls_core>=0.1.15` — `PendingChallengeCacheFactory` (issue #105).
 

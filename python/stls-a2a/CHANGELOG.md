@@ -19,6 +19,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   built via `stls_core.PendingChallengeCacheFactory.build()` instead of
   constructing `PendingChallengeCache` directly, so the backend follows
   the env var like everywhere else.
+- All three `PendingChallengeCacheBase` calls in
+  `_check_identity_async()` are now `await`ed (stls-core#105) —
+  required once `PendingChallengeCacheFactory.build()` can return a
+  Redis-backed instance whose `issue()`/`pop()`/`restore_if_absent()`
+  do real (now async) network I/O.
 
 ### Dependencies
 - `stls_core>=0.1.15` — `PendingChallengeCacheFactory` (issue #105).

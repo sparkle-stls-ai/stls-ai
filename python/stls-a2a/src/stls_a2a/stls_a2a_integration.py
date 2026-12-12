@@ -912,7 +912,7 @@ class SecureA2AHTTPMiddleware:
         # Issue #103: pop IS the read — there is no separate get(), so a
         # concurrent request for the same session_id can never observe
         # the same cached entry this one just claimed.
-        cached = self._identity_challenges.pop(session_id)
+        cached = await self._identity_challenges.pop(session_id)
 
         if not presentation_header or cached is None or (
             time.time() - cached[1] > _IDENTITY_CHALLENGE_TTL_SECONDS
@@ -924,7 +924,7 @@ class SecureA2AHTTPMiddleware:
             # which has its own unrelated monotonic-clock origin — only
             # a wall clock is comparable across processes. See
             # stls_core_identity_challenge_cache.py's module docstring.
-            self._identity_challenges.issue(session_id, challenge, time.time())
+            await self._identity_challenges.issue(session_id, challenge, time.time())
             logger.info("Identity challenge issued for session_id=%s", session_id)
             return _challenge_required_response(challenge)
 
@@ -935,7 +935,7 @@ class SecureA2AHTTPMiddleware:
             logger.error("identity_verifier.verify_request() error: %s", exc)
             # Not the client's fault — put the challenge back so a
             # transient identity_verifier outage doesn't force a re-sign.
-            self._identity_challenges.restore_if_absent(session_id, cached)
+            await self._identity_challenges.restore_if_absent(session_id, cached)
             return _JSONResponse(
                 status_code=503,
                 content={

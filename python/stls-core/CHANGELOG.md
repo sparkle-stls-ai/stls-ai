@@ -23,6 +23,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fresh one. Optional encryption at rest via `STLS_CORE_ATREST_KEY`
   (issue #20), same opt-in posture as `RedisSessionCache`/
   `RedisArqitKeyStore`.
+
+### Fixed
+- `RedisPendingChallengeCache` now uses `redis.asyncio`, not the
+  synchronous `redis-py` client (found via external review before this
+  version ever shipped) — the synchronous client's `set()`/`getdel()`
+  calls are real blocking network I/O, and were being invoked
+  un-awaited from `stls-mcp`'s/`stls-a2a`'s `async def
+  _check_identity_async()`, blocking the whole event loop on every
+  identity-presentation check, not just the one in flight.
+  `PendingChallengeCacheBase.issue()`/`pop()`/`restore_if_absent()` are
+  now `async def` on both backends (`InMemoryPendingChallengeCache`
+  too, for interface uniformity — Python has no `await`-tolerant
+  syntax for mixing sync and async implementations of the same
+  interface). `PendingChallengeCacheBase.__len__` was dropped from the
+  ABC (no caller used it on the Redis backend; it remains a concrete,
+  synchronous convenience method on `InMemoryPendingChallengeCache`
+  only). The identical, pre-existing bug in `RedisSessionCache` is
+  tracked separately as issue #115 — deliberately not fixed here, to
+  keep this change contained.
 - `PendingChallengeCacheBase` (ABC) and `PendingChallengeCacheFactory`
   (env-var-driven backend selection, `IDENTITY_CHALLENGE_CACHE_BACKEND`
   — `memory` default | `redis`), mirroring `SessionCacheBase`/

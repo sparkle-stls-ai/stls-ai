@@ -85,6 +85,28 @@ stls_a2a_integration.py) were updated to time.time() as part of #105;
 InMemoryPendingChallengeCache's own correctness doesn't depend on which
 wall/monotonic clock is used, so this is a safe, behavior-preserving
 change there.
+
+Async interface (found via external review of the first #105 cut):
+issue()/pop()/restore_if_absent() are all `async def`, on BOTH
+backends. RedisPendingChallengeCache genuinely needs this — it uses
+redis.asyncio, not the synchronous redis-py client, because its
+original synchronous version was blocking the whole event loop (and
+every other request that loop was serving) for the duration of each
+Redis round trip, called unawaited from stls-mcp's/stls-a2a's async
+request-handling code. InMemoryPendingChallengeCache does no real I/O
+at all, so making it `async def` too is purely for interface
+uniformity with RedisPendingChallengeCache (same reasoning as
+SessionCacheBase's own Node port, see node/stls-core/src/session.ts's
+docstring) — there is no `await`-tolerant syntax in Python for a
+caller that doesn't statically know which backend it has, unlike
+JavaScript's `await` on a non-Promise value, so both backends must
+genuinely be coroutines for one `await`-ing caller to work against
+either. __len__ is deliberately NOT part of this interface (Python has
+no async protocol for `len()`) — it stays a concrete, synchronous
+convenience method on InMemoryPendingChallengeCache only, unused in
+production code; RedisPendingChallengeCache has no equivalent.
+RedisSessionCache (stls_core_session.py) has the identical synchronous-
+redis-py blocking problem, not fixed here — tracked separately.
 """
 
 from __future__ import annotations
@@ -121,25 +143,27 @@ class PendingChallengeCacheBase(ABC):
     Deliberately exposes only issue()/pop()/restore_if_absent() — no
     get() — so a future caller can't reintroduce the read-then-pop race
     this was built to close (issue #103).
+
+    All three are `async def` on both backends (issue #105) — see the
+    module docstring for why. __len__ is intentionally not part of
+    this interface: Python has no async protocol for `len()`, and
+    nothing in production code calls it polymorphically.
     """
 
     @abstractmethod
-    def issue(self, session_id: str, challenge: str, minted_at: float) -> None:
+    async def issue(self, session_id: str, challenge: str, minted_at: float) -> None:
         """Mints/overwrites the pending challenge for session_id."""
 
     @abstractmethod
-    def pop(self, session_id: str) -> Optional[Tuple[str, float]]:
+    async def pop(self, session_id: str) -> Optional[Tuple[str, float]]:
         """Atomically removes and returns the pending challenge for
         session_id, or None if there isn't one (including: there was
         one, but it's past its TTL)."""
 
     @abstractmethod
-    def restore_if_absent(self, session_id: str, entry: Tuple[str, float]) -> None:
+    async def restore_if_absent(self, session_id: str, entry: Tuple[str, float]) -> None:
         """Puts a popped entry back, but only if nothing has claimed
         session_id since."""
-
-    @abstractmethod
-    def __len__(self) -> int: ...
 
 
 class InMemoryPendingChallengeCache(PendingChallengeCacheBase):
@@ -187,21 +211,25 @@ class InMemoryPendingChallengeCache(PendingChallengeCacheBase):
                 "for session_id=%s (max=%d)", evicted_id, self._max_size,
             )
 
-    def issue(self, session_id: str, challenge: str, minted_at: float) -> None:
+    async def issue(self, session_id: str, challenge: str, minted_at: float) -> None:
         """Mints/overwrites the pending challenge for session_id. Evicts
-        the oldest pending entry first (LRU) if already at capacity."""
+        the oldest pending entry first (LRU) if already at capacity.
+
+        `async def` for interface parity with RedisPendingChallengeCache
+        only — no real I/O happens here, the body is exactly what a
+        synchronous version would be."""
         self._store.pop(session_id, None)
         self._make_room()
         self._store[session_id] = (challenge, minted_at)
 
-    def pop(self, session_id: str) -> Optional[Tuple[str, float]]:
+    async def pop(self, session_id: str) -> Optional[Tuple[str, float]]:
         """Atomically removes and returns the pending challenge for
         session_id, or None if there isn't one. The read and the removal
         are the SAME dict.pop() call — nothing can observe the entry
         between "it's there" and "it's gone" (issue #103)."""
         return self._store.pop(session_id, None)
 
-    def restore_if_absent(self, session_id: str, entry: Tuple[str, float]) -> None:
+    async def restore_if_absent(self, session_id: str, entry: Tuple[str, float]) -> None:
         """Puts a popped entry back, but only if nothing has claimed
         session_id since. Used when verification itself errored (a
         service outage, not a client rejection) so a transient
@@ -259,6 +287,18 @@ class RedisPendingChallengeCache(PendingChallengeCacheBase):
     If the window has already elapsed, it does not restore at all (same
     outcome as the in-memory backend: the entry is gone, next pop() finds
     nothing, caller re-mints).
+
+    Uses redis.asyncio (not the synchronous redis-py client): an earlier
+    version of this class used the synchronous client, whose `set()`/
+    `getdel()` calls are real blocking network I/O. Called un-awaited
+    from stls-mcp's/stls-a2a's `async def _check_identity_async()`, each
+    call blocked the WHOLE event loop — and every other request that
+    process was concurrently serving — for the duration of the Redis
+    round trip, not just the current request (found via external
+    review). redis.asyncio genuinely yields control back to the event
+    loop instead. No `__len__` here (unlike RedisSessionCache) — Python
+    has no async protocol for `len()`, and nothing calls it on this
+    class.
     """
 
     def __init__(
@@ -268,7 +308,7 @@ class RedisPendingChallengeCache(PendingChallengeCacheBase):
         ttl_seconds: int = 120,
     ) -> None:
         try:
-            import redis as redis_lib
+            from redis.asyncio import Redis
         except ImportError as exc:
             raise ImportError(
                 "redis>=7.4.0 is required for IDENTITY_CHALLENGE_CACHE_BACKEND=redis. "
@@ -281,7 +321,10 @@ class RedisPendingChallengeCache(PendingChallengeCacheBase):
                 f"integer, got {ttl_seconds!r}"
             )
 
-        self._r = redis_lib.Redis.from_url(redis_url, decode_responses=True)
+        # Construction itself is synchronous/non-blocking — redis.asyncio.Redis
+        # connects lazily on the first real command, same as the synchronous
+        # client did, so __init__ doesn't need to be (and isn't) async.
+        self._r = Redis.from_url(redis_url, decode_responses=True)
         self._prefix = prefix
         self._ttl = ttl_seconds
 
@@ -320,18 +363,18 @@ class RedisPendingChallengeCache(PendingChallengeCacheBase):
             logger.error("RedisPendingChallengeCache: deserialization error: %s", exc)
             return None
 
-    def issue(self, session_id: str, challenge: str, minted_at: float) -> None:
+    async def issue(self, session_id: str, challenge: str, minted_at: float) -> None:
         value = self._serialize(challenge, minted_at)
-        self._r.set(self._key(session_id), value, ex=self._ttl)
+        await self._r.set(self._key(session_id), value, ex=self._ttl)
         logger.debug("RedisPendingChallengeCache.issue: session_id=%s", session_id)
 
-    def pop(self, session_id: str) -> Optional[Tuple[str, float]]:
-        raw = self._r.getdel(self._key(session_id))
+    async def pop(self, session_id: str) -> Optional[Tuple[str, float]]:
+        raw = await self._r.getdel(self._key(session_id))
         if raw is None:
             return None
         return self._deserialize(raw)
 
-    def restore_if_absent(self, session_id: str, entry: Tuple[str, float]) -> None:
+    async def restore_if_absent(self, session_id: str, entry: Tuple[str, float]) -> None:
         challenge, minted_at = entry
         remaining = self._ttl - (time.time() - minted_at)
         if remaining <= 0:
@@ -339,11 +382,7 @@ class RedisPendingChallengeCache(PendingChallengeCacheBase):
             # just not restoring: the next pop() finds nothing either way.
             return
         value = self._serialize(challenge, minted_at)
-        self._r.set(self._key(session_id), value, nx=True, ex=math.ceil(remaining))
-
-    def __len__(self) -> int:
-        # KEYS is O(N) — acceptable for diagnostics, not the hot path.
-        return len(self._r.keys(f"{self._prefix}:*"))
+        await self._r.set(self._key(session_id), value, nx=True, ex=math.ceil(remaining))
 
 
 # ---------------------------------------------------------------------------
