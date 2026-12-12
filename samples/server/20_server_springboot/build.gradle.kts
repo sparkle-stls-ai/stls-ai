@@ -122,17 +122,37 @@ val stripArqitSdkJars by tasks.registering {
                         val name = entry.name
                         val isSignatureFile = name.startsWith("META-INF/") &&
                                 (name.endsWith(".SF") || name.endsWith(".RSA") || name.endsWith(".DSA"))
-                        // These jars bundle the FULL slf4j-api and
-                        // log4j-core/api libraries (not just a binder) —
-                        // confirmed via `unzip -l`, ~1500 entries each —
-                        // so the whole trees must go, not just */impl/*,
-                        // or Spring Boot's own slf4j-api/Logback loses
-                        // class-identity races against these duplicates.
-                        val isLoggingBinder = name.startsWith("org/slf4j/") ||
-                                name.startsWith("org/apache/logging/") ||
-                                name.startsWith("META-INF/versions/9/org/apache/logging/") ||
+                        // Surgical, not a blanket "org/apache/logging/**"
+                        // strip (that broke `arqit` again on 2026-12-12:
+                        // it also removed org/apache/logging/log4j/kotlin/**
+                        // from arqit_sdk/_shared-deps/log4j-api-kotlin-*.jar
+                        // — an API the SDK's own BCSSLContextProvider calls
+                        // directly for its logging, not a competing binder,
+                        // so stripping it threw NoClassDefFoundError before
+                        // the FIPS BouncyCastleFipsProvider check in issue
+                        // #110 was ever reached). Only the two actual SLF4J
+                        // binder/bridge jars (log4j-slf4j-impl,
+                        // log4j-slf4j2-impl — both package their classes
+                        // under org/apache/logging/slf4j/**, the SLF4J 1.x
+                        // compat classes under org/slf4j/impl/**, and
+                        // register via META-INF/services/org.slf4j.*) and
+                        // the real log4j-core engine (org/apache/logging/
+                        // log4j/core/**, which registers itself via
+                        // META-INF/services/org.apache.logging.log4j.spi.Provider)
+                        // are stripped. log4j-api itself and log4j-api-kotlin
+                        // (both under org/apache/logging/log4j/** but NOT
+                        // .../core/** or .../slf4j/**) survive intact —
+                        // Log4j2's own LogManager falls back to its built-in
+                        // SimpleLogger when no Provider service is found, so
+                        // losing log4j-core's engine (but not its API) never
+                        // throws.
+                        val isLoggingBinder = name.startsWith("org/slf4j/impl/") ||
+                                name.startsWith("org/apache/logging/slf4j/") ||
+                                name.startsWith("org/apache/logging/log4j/core/") ||
+                                name.startsWith("META-INF/versions/9/org/apache/logging/slf4j/") ||
+                                name.startsWith("META-INF/versions/9/org/apache/logging/log4j/core/") ||
                                 name.startsWith("META-INF/services/org.slf4j.") ||
-                                name.startsWith("META-INF/services/org.apache.logging.")
+                                name == "META-INF/services/org.apache.logging.log4j.spi.Provider"
                         val isBouncyCastle = name.startsWith("org/bouncycastle/") ||
                                 name.startsWith("META-INF/services/org.bouncycastle.")
                         if (!isSignatureFile && !isLoggingBinder && !isBouncyCastle) {

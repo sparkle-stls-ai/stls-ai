@@ -62,7 +62,9 @@ ARQIT_CLIENT_CONFIG=/path/to/java/stls-core/arqit_sdk/test-devices/client_config
 ## Validated
 
 See the server README's validation table — run against this exact
-client. `base`/`pqc` PASS (last re-verified 2026-12-11, after the
-Arqit SDK v26.06 sync). `arqit` against the real cloud PASSED
-2026-12-10 but is currently broken by that same sync — see issue #110
-and the server README's note.
+client. `base`/`pqc` PASS (last re-verified 2026-12-12). `arqit`
+against the real cloud PASSED 2026-12-10 but is currently broken by
+the v26.06 sync — see issue #110 and the server README's note (one of
+the two stacked bugs there, the log4j-api-kotlin over-stripping, was
+fixed 2026-12-12; the FIPS `BouncyCastleFipsProvider` gap remains
+open).

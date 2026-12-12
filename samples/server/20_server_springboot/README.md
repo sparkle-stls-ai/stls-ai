@@ -160,8 +160,8 @@ exact Spring Boot server and the matching
 
 | Provider | Handshake | Result | Last verified |
 |---|---|---|---|
-| `base` | `/stls/handshake`, fixed dev key | PASS | 2026-12-11 (after the Arqit SDK v26.06 sync) |
-| `pqc` | `/stls/pqc/handshake`, real X25519+ML-KEM-768 KEM exchange | PASS | 2026-12-11 (after the Arqit SDK v26.06 sync) |
+| `base` | `/stls/handshake`, fixed dev key | PASS | 2026-12-12 |
+| `pqc` | `/stls/pqc/handshake`, real X25519+ML-KEM-768 KEM exchange | PASS | 2026-12-12 |
 | `arqit` | no HTTP handshake payload travels the key — resolved via the real Arqit device in-process; still a real HTTP `/stls/handshake` proof exchange and `/ping` round trip | **currently broken** — see below | passed 2026-12-10, regressed by the v26.06 sync |
 
 Example (`provider=arqit`, real cloud, **2026-12-10, before the v26.06
@@ -180,15 +180,28 @@ re-confirmed for `base` and `pqc` on 2026-12-11.
 ### `arqit` is currently broken against the real cloud (issue #110)
 
 As of the Arqit SDK v26.06 sync, `KEY_PROVIDER_NAME=arqit` fails at
-startup with `NoClassDefFoundError`s (first
-`BouncyCastleFipsProvider`, now also
-`org.apache.logging.log4j.kotlin.LoggingFactoryKt`) coming from the
-SDK's own `BCSSLContextProvider`. Root cause: this sample's jar
-stripping (`stripArqitSdkJars`, see below) was designed around the
-*old* SDK's self-contained `-all.jar`s and now also sweeps up — and
-over-strips — the new `_shared-deps/` jars the v26.06 thin jars
-actually need at runtime. `base`/`pqc` are unaffected (confirmed:
-neither touches the Arqit SDK's own HTTP client at all). See issue
-#110 for the full diagnosis and the planned fix (an isolated
-classloader scoped to the Arqit provider, already anticipated below
-under "Possible future improvement" before this regression existed).
+startup with a `NoClassDefFoundError` coming from the SDK's own
+`BCSSLContextProvider`. Two distinct bugs were stacked here:
+
+1. **Fixed 2026-12-12.** `stripArqitSdkJars`'s logging-binder strip
+   used to sweep the whole `org/apache/logging/**` subtree, which also
+   removed `arqit_sdk/_shared-deps/log4j-api-kotlin-*.jar`'s own
+   `org/apache/logging/log4j/kotlin/**` API classes —
+   `BCSSLContextProvider` calls `LoggingFactoryKt` directly for its own
+   logging, so this threw `NoClassDefFoundError` before the FIPS check
+   below was ever reached. Narrowed the strip to the actual SLF4J
+   binder/bridge (`org/apache/logging/slf4j/**`, `org/slf4j/impl/**`)
+   and the log4j-core engine (`org/apache/logging/log4j/core/**`) —
+   log4j-api and log4j-api-kotlin now survive intact; re-verified
+   `base`/`pqc` have no regression from keeping more of the tree.
+2. **Still open.** Past that, the SDK's internal HTTPS client needs a
+   live `org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider` at
+   runtime, and the FIPS jars (`arqit_sdk/_fips-deps/`) are deliberately
+   excluded from this sample's shared runtime classpath to avoid a
+   791-class collision with the pinned `bcprov-jdk18on:1.87` `pqc`
+   needs (see the build script's own comment). `base`/`pqc` are
+   unaffected either way (confirmed: neither touches the Arqit SDK's
+   own HTTP client at all). See issue #110 for the full diagnosis and
+   the planned fix (an isolated classloader scoped to the Arqit
+   provider, already anticipated below under "Possible future
+   improvement" before this regression existed).

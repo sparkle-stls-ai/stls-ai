@@ -57,14 +57,25 @@ val stripArqitSdkJars by tasks.registering {
                         val name = entry.name
                         val isSignatureFile = name.startsWith("META-INF/") &&
                                 (name.endsWith(".SF") || name.endsWith(".RSA") || name.endsWith(".DSA"))
-                        // See samples/server/20_server_springboot/build.gradle.kts:
-                        // these jars bundle the FULL slf4j-api and
-                        // log4j-core/api libraries, not just a binder.
-                        val isLoggingBinder = name.startsWith("org/slf4j/") ||
-                                name.startsWith("org/apache/logging/") ||
-                                name.startsWith("META-INF/versions/9/org/apache/logging/") ||
+                        // See samples/server/20_server_springboot/build.gradle.kts
+                        // for the full rationale — surgical strip, not a
+                        // blanket "org/apache/logging/**" (that wrongly
+                        // also removed log4j-api-kotlin's own
+                        // org/apache/logging/log4j/kotlin/** API classes,
+                        // which the SDK's BCSSLContextProvider calls
+                        // directly, breaking `arqit` even before the FIPS
+                        // gap in issue #110). Only the real SLF4J
+                        // binder/bridge (org/apache/logging/slf4j/**,
+                        // org/slf4j/impl/**) and the log4j-core engine
+                        // (org/apache/logging/log4j/core/**) are stripped;
+                        // log4j-api and log4j-api-kotlin survive.
+                        val isLoggingBinder = name.startsWith("org/slf4j/impl/") ||
+                                name.startsWith("org/apache/logging/slf4j/") ||
+                                name.startsWith("org/apache/logging/log4j/core/") ||
+                                name.startsWith("META-INF/versions/9/org/apache/logging/slf4j/") ||
+                                name.startsWith("META-INF/versions/9/org/apache/logging/log4j/core/") ||
                                 name.startsWith("META-INF/services/org.slf4j.") ||
-                                name.startsWith("META-INF/services/org.apache.logging.")
+                                name == "META-INF/services/org.apache.logging.log4j.spi.Provider"
                         // Also bundle a full, older org/bouncycastle/** —
                         // stripped so the single pinned bcprov-jdk18on:1.87
                         // (java/stls-core's own dependency) is the only
