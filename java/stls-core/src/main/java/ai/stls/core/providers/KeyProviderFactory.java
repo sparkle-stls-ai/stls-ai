@@ -1,8 +1,11 @@
 package ai.stls.core.providers;
 
+import ai.stls.core.providers.arqit.ArqitIsolatedClassLoader;
 import ai.stls.core.providers.base.KeyProviderBase;
 import ai.stls.core.providers.pqc.KeyProviderPqc;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Locale;
 
 /**
@@ -34,6 +37,23 @@ public final class KeyProviderFactory {
 
     private static final String ARQIT_PROVIDER_CLASS = "ai.stls.core.providers.arqit.KeyProviderArqit";
 
+    /**
+     * Directory laid out exactly like {@code arqit_sdk/} (see
+     * README.md "Arqit SDK setup") — the proprietary SDK's module jars
+     * plus {@code _shared-deps/} and {@code _fips-deps/}, raw and
+     * unmodified. Deliberately NOT read from the app's own classpath:
+     * see {@link ArqitIsolatedClassLoader}'s Javadoc and issue #110 for
+     * why these jars must stay off the shared runtime classpath (the
+     * FIPS/{@code bcprov-jdk18on} collision, the SLF4J provider
+     * ambiguity, the kotlinx-serialization Spring MVC auto-detection —
+     * all three stem from putting them there, and a "base"/"pqc"-only
+     * deployment that never sets this variable never pays for any of
+     * it, not even the classloader's own construction).
+     */
+    private static final String ENV_ARQIT_SDK_JARS_DIR = "ARQIT_SDK_JARS_DIR";
+
+    private static volatile ArqitIsolatedClassLoader arqitClassLoader;
+
     private KeyProviderFactory() {
     }
 
@@ -43,9 +63,10 @@ public final class KeyProviderFactory {
      *
      * @param name "base" | "pqc" | "arqit" — "arqit" is a recognized name
      *             (unlike any other unsupported value) but throws unless
-     *             the Arqit SDK jars were present at build time (see
-     *             {@link #ARQIT_PROVIDER_CLASS}'s Javadoc).
-     * @throws IllegalStateException   if {@code name} is "arqit" and the Arqit SDK isn't on the classpath.
+     *             {@value #ENV_ARQIT_SDK_JARS_DIR} points at a directory
+     *             holding the proprietary Arqit SDK jars (see
+     *             {@link ArqitIsolatedClassLoader}).
+     * @throws IllegalStateException   if {@code name} is "arqit" and the Arqit SDK isn't available.
      * @throws IllegalArgumentException if {@code name} is anything else unsupported.
      */
     public static KeyProvider getProvider(String name) {
@@ -61,12 +82,14 @@ public final class KeyProviderFactory {
 
         if (normalized.equals("arqit")) {
             try {
-                return (KeyProvider) Class.forName(ARQIT_PROVIDER_CLASS).getDeclaredConstructor().newInstance();
+                ClassLoader loader = arqitClassLoader();
+                return (KeyProvider) Class.forName(ARQIT_PROVIDER_CLASS, true, loader)
+                        .getDeclaredConstructor().newInstance();
             } catch (ClassNotFoundException e) {
                 throw new IllegalStateException(
-                        "KeyProviderFactory: 'arqit' is a recognized provider name, but the Arqit SDK " +
-                                "wasn't on the classpath when java/stls-core was built — place its jars in " +
-                                "arqit_sdk/ and rebuild (see README.md \"Arqit SDK setup\").", e);
+                        "KeyProviderFactory: 'arqit' is a recognized provider name, but " + ARQIT_PROVIDER_CLASS
+                                + " wasn't found under " + ENV_ARQIT_SDK_JARS_DIR
+                                + " — see README.md \"Arqit SDK setup\".", e);
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(
                         "KeyProviderFactory: failed to instantiate " + ARQIT_PROVIDER_CLASS, e);
@@ -75,5 +98,33 @@ public final class KeyProviderFactory {
 
         throw new IllegalArgumentException(
                 "KeyProviderFactory: unsupported provider: '" + name + "'. Valid values here: 'base', 'pqc'.");
+    }
+
+    private static ClassLoader arqitClassLoader() {
+        ArqitIsolatedClassLoader loader = arqitClassLoader;
+        if (loader == null) {
+            synchronized (KeyProviderFactory.class) {
+                loader = arqitClassLoader;
+                if (loader == null) {
+                    String dir = System.getenv(ENV_ARQIT_SDK_JARS_DIR);
+                    if (dir == null || dir.isBlank()) {
+                        throw new IllegalStateException(
+                                "KeyProviderFactory: 'arqit' is a recognized provider name, but "
+                                        + ENV_ARQIT_SDK_JARS_DIR + " isn't set — point it at the directory "
+                                        + "holding the proprietary Arqit SDK jars (see README.md "
+                                        + "\"Arqit SDK setup\").");
+                    }
+                    try {
+                        loader = ArqitIsolatedClassLoader.fromDirectory(
+                                Path.of(dir), KeyProviderFactory.class.getClassLoader());
+                    } catch (IOException e) {
+                        throw new IllegalStateException(
+                                "KeyProviderFactory: failed to scan " + ENV_ARQIT_SDK_JARS_DIR + "=" + dir, e);
+                    }
+                    arqitClassLoader = loader;
+                }
+            }
+        }
+        return loader;
     }
 }
