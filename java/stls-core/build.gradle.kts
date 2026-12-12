@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "ai.stls"
-version = "0.1.14"
+version = "0.1.16"
 description = "Core cryptographic transport layer for STLS — protocol-agnostic symmetric " +
     "encryption, quantum-safe key providers and API key auth (Java/JVM port of python/stls-core)"
 

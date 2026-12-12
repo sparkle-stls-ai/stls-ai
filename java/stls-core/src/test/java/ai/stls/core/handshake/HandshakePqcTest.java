@@ -194,7 +194,7 @@ class HandshakePqcTest {
         PqcHandshakeRequest request = new PqcHandshakeRequest(
                 "c", Base64.getEncoder().encodeToString("short".getBytes(StandardCharsets.UTF_8)),
                 Base64.getEncoder().encodeToString(clientX25519.publicKey()),
-                Base64.getEncoder().encodeToString(clientMlkem.publicKey()), "1.0");
+                Base64.getEncoder().encodeToString(clientMlkem.publicKey()), "1.0", null);
 
         PqcHandshakeError error = expectPqcHandshakeError(
                 HandshakePqc.performPqcHandshake(request, new InMemorySessionCache(), null));
@@ -206,7 +206,7 @@ class HandshakePqcTest {
         PqcHandshakeRequest request = new PqcHandshakeRequest(
                 "c", Base64.getEncoder().encodeToString(randomBytes(32)),
                 Base64.getEncoder().encodeToString(randomBytes(31)), // wrong size
-                Base64.getEncoder().encodeToString(randomBytes(1184)), "1.0");
+                Base64.getEncoder().encodeToString(randomBytes(1184)), "1.0", null);
 
         PqcHandshakeError error = expectPqcHandshakeError(
                 HandshakePqc.performPqcHandshake(request, new InMemorySessionCache(), null));
