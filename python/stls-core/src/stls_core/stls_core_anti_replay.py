@@ -57,7 +57,14 @@ Environment variables:
                                      (default 100000; this tracks every
                                      message, not every session, so it
                                      needs a much higher ceiling than
-                                     SessionCache/PendingChallengeCache)
+                                     SessionCache/PendingChallengeCache).
+                                     Evicting an entry before its TTL
+                                     expires (cache full under load) logs
+                                     a throttled warning: the effective
+                                     replay-protection window is shrinking
+                                     below STLS_ANTI_REPLAY_WINDOW_SECONDS.
+                                     Raise this, or switch to the redis
+                                     backend (no artificial cap), if seen.
 
 Both backends are `async def`, for the same interface-uniformity reason
 PendingChallengeCacheBase's methods are (see that module's docstring):
@@ -127,13 +134,33 @@ class InMemoryAntiReplayWindow(AntiReplayWindowBase):
         self._window: int = window_seconds
         self._max_size: int = max_size
         self._store: "OrderedDict[str, float]" = OrderedDict()
+        self._last_early_eviction_warn: float = 0.0
 
     @staticmethod
     def _key(session_id: str, iv: bytes) -> str:
         return f"{session_id}:{iv.hex()}"
 
-    def _make_room(self) -> None:
+    # Minimum gap between "evicted before expiry" warnings, so sustained
+    # capacity pressure logs one periodic signal instead of one line per
+    # evicted message.
+    _EARLY_EVICTION_WARN_THROTTLE_SECONDS = 10.0
+
+    def _make_room(self, now: float) -> None:
         while len(self._store) >= self._max_size:
+            _oldest_key, oldest_expiry = next(iter(self._store.items()))
+            if (
+                oldest_expiry > now
+                and now - self._last_early_eviction_warn >= self._EARLY_EVICTION_WARN_THROTTLE_SECONDS
+            ):
+                logger.warning(
+                    "InMemoryAntiReplayWindow: evicting a not-yet-expired entry because "
+                    "STLS_ANTI_REPLAY_CACHE_MAX (%s) was reached — the effective "
+                    "replay-protection window is shrinking below "
+                    "STLS_ANTI_REPLAY_WINDOW_SECONDS under this load; increase "
+                    "STLS_ANTI_REPLAY_CACHE_MAX or switch STLS_ANTI_REPLAY_BACKEND=redis",
+                    self._max_size,
+                )
+                self._last_early_eviction_warn = now
             self._store.popitem(last=False)
 
     async def check_and_mark(self, session_id: str, iv: bytes) -> bool:
@@ -146,7 +173,7 @@ class InMemoryAntiReplayWindow(AntiReplayWindowBase):
             )
             return False
         self._store.pop(key, None)
-        self._make_room()
+        self._make_room(now)
         self._store[key] = now + self._window
         return True
 

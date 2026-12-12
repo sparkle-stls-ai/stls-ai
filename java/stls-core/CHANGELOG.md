@@ -66,6 +66,12 @@ explain skipping 0.1.13.
   itself, including a two-replica-share-state case (two independent
   `RedisAntiReplayWindow` instances against the same Redis, proving the
   `SET NX` atomicity actually closes the race across processes).
+  `InMemoryAntiReplayWindow`'s LRU cap (`STLS_ANTI_REPLAY_CACHE_MAX`)
+  can evict an entry before its TTL expires under sustained load,
+  silently shrinking the effective replay-protection window below
+  `STLS_ANTI_REPLAY_WINDOW_SECONDS` — now logs a throttled
+  (one-per-10s) warning when that happens, same fix made identically
+  in Python/Node, following a GitHub review finding on #100.
 - `HandshakePqc.performPqcHandshake` extended with full version
   negotiation (`StlsCoreConstants.SUPPORTED_PROTOCOL_VERSIONS`, highest
   mutually-supported version wins, `PqcHandshakeError` on no overlap) and
@@ -115,6 +121,16 @@ explain skipping 0.1.13.
   signature identical to Python's/Node's. Full suite: 251 tests passing,
   1 skipped (the pre-existing, unrelated `ArqitRealCloudEndToEndTest`
   gate), up from 217 before this entry.
+- Unrelated gap closed along the way: `PostgresLoader` had never been
+  verified against a real PostgreSQL instance (flagged as a caveat in
+  its own Javadoc since the #94 port). `PostgresLoaderRealDbTest` (2
+  tests, skipped unless `AUTH_PG_DSN` is set, same gating pattern as
+  `ArqitRealCloudEndToEndTest`) now confirms the JDBC SQL and the
+  row-to-`KeyRecord` conversion (`TEXT[]` array columns, `JSONB`
+  metadata, `TIMESTAMPTZ` expiry, the `revoked` filter) round-trip
+  correctly against a real server. Full suite now 253 tests, 3 skipped.
+  Python's and Node's own `PostgresLoader`/`loaders-postgres.ts` remain
+  unverified against a real database.
 
 ### Not included (by design, this iteration)
 - Issue #105 (Redis-backed `PendingChallengeCache` / identity-challenge

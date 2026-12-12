@@ -44,7 +44,14 @@
  *                                      (default 100000; this tracks every
  *                                      message, not every session, so it
  *                                      needs a much higher ceiling than
- *                                      SessionCache/PendingChallengeCache)
+ *                                      SessionCache/PendingChallengeCache).
+ *                                      Evicting an entry before its TTL
+ *                                      expires (cache full under load) logs
+ *                                      a throttled warning: the effective
+ *                                      replay-protection window is shrinking
+ *                                      below STLS_ANTI_REPLAY_WINDOW_SECONDS.
+ *                                      Raise this, or switch to the redis
+ *                                      backend (no artificial cap), if seen.
  *
  * Port of python/stls-core/src/stls_core/stls_core_anti_replay.py.
  */
@@ -75,10 +82,16 @@ interface InMemoryEntry {
  * not survive a process restart nor a multi-replica scale-out — for
  * multi-replica servers use RedisAntiReplayWindow.
  */
+/** Minimum gap between "evicted before expiry" warnings, so sustained
+ * capacity pressure logs one periodic signal instead of one line per
+ * evicted message. */
+const EARLY_EVICTION_WARN_THROTTLE_MS = 10_000;
+
 export class InMemoryAntiReplayWindow implements AntiReplayWindow {
   private readonly windowMs: number;
   private readonly maxSize: number;
   private readonly store = new Map<string, InMemoryEntry>();
+  private lastEarlyEvictionWarnMs = 0;
 
   constructor(options: { windowSeconds?: number; maxSize?: number } = {}) {
     const windowSeconds =
@@ -110,8 +123,16 @@ export class InMemoryAntiReplayWindow implements AntiReplayWindow {
 
     this.store.delete(key);
     while (this.store.size >= this.maxSize) {
-      const oldestKey = this.store.keys().next().value;
-      if (oldestKey === undefined) break;
+      const oldestEntry = this.store.entries().next().value;
+      if (oldestEntry === undefined) break;
+      const [oldestKey, oldest] = oldestEntry;
+      if (oldest.expiryMs > now && now - this.lastEarlyEvictionWarnMs >= EARLY_EVICTION_WARN_THROTTLE_MS) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `InMemoryAntiReplayWindow: evicting a not-yet-expired entry because STLS_ANTI_REPLAY_CACHE_MAX (${this.maxSize}) was reached — the effective replay-protection window is shrinking below STLS_ANTI_REPLAY_WINDOW_SECONDS under this load; increase STLS_ANTI_REPLAY_CACHE_MAX or switch STLS_ANTI_REPLAY_BACKEND=redis`,
+        );
+        this.lastEarlyEvictionWarnMs = now;
+      }
       this.store.delete(oldestKey);
     }
     this.store.set(key, { expiryMs: now + this.windowMs });

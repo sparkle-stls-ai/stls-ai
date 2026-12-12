@@ -50,6 +50,12 @@ of which this package is the TypeScript port.
   `handshake-pqc-identity.smoke.ts` (6 checks, integration through the
   real `performPqcHandshake()`), `anti-replay.smoke.ts` (11 checks,
   memory + Redis, including a two-replica race test).
+- Follow-up fix (GitHub review of #100): `InMemoryAntiReplayWindow`'s
+  LRU cap (`STLS_ANTI_REPLAY_CACHE_MAX`) could silently evict an entry
+  before its TTL expired under sustained load, shrinking the effective
+  replay-protection window below `STLS_ANTI_REPLAY_WINDOW_SECONDS` with
+  no signal to the operator. Now logs a throttled (one per 10s) warning
+  when that happens, same fix made identically in Python and Java.
 
 ## [0.1.15] — 2026-12-12
 

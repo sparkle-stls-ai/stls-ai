@@ -502,7 +502,9 @@ STLS_ANTI_REPLAY_BACKEND=memory                  # memory (default) | redis
 STLS_ANTI_REPLAY_WINDOW_SECONDS=300
 STLS_ANTI_REPLAY_REDIS_URL=redis://localhost:6379
 STLS_ANTI_REPLAY_REDIS_NAMESPACE=stls:ar
-STLS_ANTI_REPLAY_CACHE_MAX=100000                # in-memory backend only
+STLS_ANTI_REPLAY_CACHE_MAX=100000                # in-memory backend only — eviction before TTL expiry
+                                                  # (cache full under load) logs a throttled warning;
+                                                  # raise this or switch to redis if seen
 ```
 
 ## Testing

@@ -58,6 +58,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Disabled by default — a caller must explicitly pass
   `AntiReplayWindowFactory.build()` as `anti_replay=` to `stls-mcp`'s/
   `stls-a2a`'s middleware constructors to enable it.
+- Follow-up fix (GitHub review of #100): `InMemoryAntiReplayWindow`'s
+  LRU cap (`STLS_ANTI_REPLAY_CACHE_MAX`) could silently evict an entry
+  before its TTL expired under sustained load, shrinking the effective
+  replay-protection window below `STLS_ANTI_REPLAY_WINDOW_SECONDS` with
+  no signal to the operator. Now logs a throttled (one per 10s) warning
+  when that happens, same fix made identically in Node and Java.
 
 ### Fixed
 - `create_pqc_a2a_transport()` (`stls-a2a`'s `stls_a2a_integration.py`)

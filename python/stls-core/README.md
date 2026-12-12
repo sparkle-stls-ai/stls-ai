@@ -324,6 +324,12 @@ trip. See `stls_core_anti_replay.py` for the full design note. `stls-mcp`
 and `stls-a2a` each expose an `anti_replay=` parameter
 (`create_secure_mcp_app()`/`create_secure_a2a_endpoint()`) — pass
 `AntiReplayWindowFactory.build()` to enable; `None` (default) is a no-op.
+The in-memory backend is `STLS_ANTI_REPLAY_CACHE_MAX`-bounded (LRU);
+under sustained load above that cap, entries get evicted before their
+TTL actually expires — a throttled warning is logged when that happens,
+since it means the effective replay-protection window is shrinking
+below `STLS_ANTI_REPLAY_WINDOW_SECONDS`. Raise the cap, or switch to
+`RedisAntiReplayWindow` (no artificial cap), if that warning appears.
 
 ## Configuration
 

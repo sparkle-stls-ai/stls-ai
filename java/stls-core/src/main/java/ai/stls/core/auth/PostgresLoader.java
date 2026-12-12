@@ -58,12 +58,14 @@ import static ai.stls.core.StlsCoreConstants.ENV_AUTH_PG_DSN;
  * the caller's own thread, keeping the {@code CompletableFuture}-based
  * API non-blocking from the caller's point of view.
  *
- * <p><b>Not verified against a real PostgreSQL instance</b> in this
- * development environment (no Postgres server available) — same
- * caveat node/stls-core's own loaders-postgres.ts carries. The SQL and
- * the row-to-{@link KeyRecord} conversion were written to match the
- * Python/Node ports directly, but should be validated against a real
- * database before production use.
+ * <p>Verified against a real PostgreSQL instance by
+ * {@code PostgresLoaderRealDbTest} (skipped unless {@code AUTH_PG_DSN}
+ * is set) — the JDBC SQL and the row-to-{@link KeyRecord} conversion
+ * ({@code TEXT[]} array columns, {@code JSONB} metadata, {@code
+ * TIMESTAMPTZ} expiry, the {@code revoked} filter) all confirmed to
+ * round-trip correctly, not just compile. Python's and Node's own
+ * {@code PostgresLoader}/{@code loaders-postgres.ts} have not had the
+ * same verification yet.
  */
 public final class PostgresLoader implements ApiKeyLoader {
 

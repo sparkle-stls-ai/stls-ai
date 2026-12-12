@@ -19,15 +19,24 @@ import java.util.concurrent.CompletableFuture;
  * <ul>
  *   <li>{@code STLS_ANTI_REPLAY_WINDOW_SECONDS} (default 300) — how long a seen IV is remembered.</li>
  *   <li>{@code STLS_ANTI_REPLAY_CACHE_MAX} (default 100000) — LRU bound on tracked (sessionId, iv) pairs.
- *       This tracks every message, not every session, so it needs a much higher ceiling than SessionCache.</li>
+ *       This tracks every message, not every session, so it needs a much higher ceiling than SessionCache.
+ *       Evicting an entry before its TTL expires (cache full under load) logs a throttled warning: the
+ *       effective replay-protection window is shrinking below {@code STLS_ANTI_REPLAY_WINDOW_SECONDS}.
+ *       Raise this, or switch to {@link RedisAntiReplayWindow} (no artificial cap), if seen.</li>
  * </ul>
  */
 public final class InMemoryAntiReplayWindow implements AntiReplayWindow {
+
+    /** Minimum gap between "evicted before expiry" warnings, so sustained
+     * capacity pressure logs one periodic signal instead of one line per
+     * evicted message. */
+    private static final long EARLY_EVICTION_WARN_THROTTLE_MILLIS = 10_000L;
 
     private final long windowMillis;
     private final int maxSize;
     private final LinkedHashMap<String, Long> store = new LinkedHashMap<>();
     private final Object lock = new Object();
+    private long lastEarlyEvictionWarnMillis = 0L;
 
     public InMemoryAntiReplayWindow() {
         this(
@@ -73,11 +82,23 @@ public final class InMemoryAntiReplayWindow implements AntiReplayWindow {
 
             store.remove(key);
             while (store.size() >= maxSize) {
-                var oldest = store.keySet().iterator();
+                var oldest = store.entrySet().iterator();
                 if (!oldest.hasNext()) {
                     break;
                 }
-                oldest.next();
+                var entry = oldest.next();
+                if (entry.getValue() > now
+                        && now - lastEarlyEvictionWarnMillis >= EARLY_EVICTION_WARN_THROTTLE_MILLIS) {
+                    System.getLogger(InMemoryAntiReplayWindow.class.getName()).log(
+                            System.Logger.Level.WARNING,
+                            "InMemoryAntiReplayWindow: evicting a not-yet-expired entry because "
+                                    + "STLS_ANTI_REPLAY_CACHE_MAX ({0}) was reached — the effective "
+                                    + "replay-protection window is shrinking below "
+                                    + "STLS_ANTI_REPLAY_WINDOW_SECONDS under this load; increase "
+                                    + "STLS_ANTI_REPLAY_CACHE_MAX or switch STLS_ANTI_REPLAY_BACKEND=redis",
+                            maxSize);
+                    lastEarlyEvictionWarnMillis = now;
+                }
                 oldest.remove();
             }
             store.put(key, now + windowMillis);
