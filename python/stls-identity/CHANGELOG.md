@@ -2,6 +2,35 @@
 
 All relevant changes to this package, in reverse chronological order.
 
+## [0.1.12] — 2026-12-12
+
+Issue #102 (security): closes a real historical-key verification
+bypass found via external static-analysis review and independently
+verified against the code before being fixed.
+
+### Fixed
+
+- **A revoked Trust Anchor key can no longer be resurrected by lying
+  about a credential's signing time.** `proof.created` is never covered
+  by a credential's own signature (set only after signing), yet it was
+  the sole input used to decide which historical key to check a
+  signature against. An attacker holding an old, revoked key could
+  therefore sign a credential today, claim `created` was from before
+  the revocation, and have it verify — defeating key revocation (#42)
+  for the historical-verification fallback path entirely.
+  `TrustAnchorEntry` gains a `revocation_reason` field
+  (`"rotation" | "compromise"`), now required on every call to
+  `revoke_key()`/`revoke_authority()`. A `"compromise"` revocation
+  makes `get_key_valid_at()`/`get_key_valid_at_by_verification_method()`
+  refuse the key for ANY claimed signing time, including one backdated
+  to before the revocation — closing the bypass. `"rotation"` keeps the
+  original, narrower behavior (reject only from the revocation instant
+  onward), for a key generation retired with no suspicion of
+  compromise, where genuinely older signatures should stay verifiable.
+  A pre-existing revoked row with no recorded reason is treated as
+  `"rotation"` (unchanged behavior) — this is a new, additive column,
+  not a backfill.
+
 ## [0.1.11] — 2026-12-11
 
 Issue #98 (security): closes a real holder/credential-subject binding

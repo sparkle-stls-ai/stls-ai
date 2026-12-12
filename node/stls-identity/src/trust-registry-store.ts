@@ -114,10 +114,28 @@ export interface TrustAnchorRegistryStoreBase {
   listActive(): Promise<TrustAnchorEntry[]>;
   /** Every key generation this Authority has ever had, oldest first. */
   getHistory(authorityId: string): Promise<TrustAnchorEntry[]>;
-  /** Emergency revocation of ONE specific key generation. */
-  revokeKey(authorityId: string, verificationMethodId: string, revokedAt: Date): Promise<void>;
-  /** Offboards the Authority entirely. Does NOT delete any row (audit). */
-  revokeAuthority(authorityId: string, revokedAt: Date): Promise<void>;
+  /**
+   * Revokes ONE specific key generation. `reason` is required (issue
+   * #102): "compromise" makes getKeyValidAt()/
+   * getKeyValidAtByVerificationMethod() refuse this key for ANY
+   * claimed signing time, even one before revokedAt — otherwise an
+   * attacker holding the compromised key could sign something today,
+   * lie about the claimed time being from before the revocation, and
+   * still have it resolve. "rotation" keeps the narrower, original
+   * behavior (reject only from revokedAt onward).
+   */
+  revokeKey(
+    authorityId: string,
+    verificationMethodId: string,
+    revokedAt: Date,
+    reason: "rotation" | "compromise",
+  ): Promise<void>;
+  /**
+   * Offboards the Authority entirely — every key generation revoked
+   * with the same `reason` (see revokeKey()). Does NOT delete any row
+   * (audit).
+   */
+  revokeAuthority(authorityId: string, revokedAt: Date, reason: "rotation" | "compromise"): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -166,6 +184,7 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
           onboarded_at           TIMESTAMPTZ NOT NULL,
           valid_until            TIMESTAMPTZ,
           revoked_at             TIMESTAMPTZ,
+          revocation_reason      TEXT,
           PRIMARY KEY (authority_id, verification_method_id)
       );
       CREATE INDEX IF NOT EXISTS ${this.tableName}_current_idx
@@ -229,7 +248,9 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
            WHERE authority_id = $1 AND verification_method_id = $2
              AND onboarded_at <= $3
              AND (valid_until IS NULL OR valid_until > $3)
-             AND (revoked_at IS NULL OR revoked_at > $3)`,
+             AND (revoked_at IS NULL
+                  OR (revocation_reason IS DISTINCT FROM 'compromise'
+                      AND revoked_at > $3))`,
           [authorityId, verificationMethodId, at],
         );
         return rows.length === 0 ? null : rowToEntry(rows[0].document);
@@ -257,7 +278,9 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
            WHERE verification_method_id = $1
              AND onboarded_at <= $2
              AND (valid_until IS NULL OR valid_until > $2)
-             AND (revoked_at IS NULL OR revoked_at > $2)`,
+             AND (revoked_at IS NULL
+                  OR (revocation_reason IS DISTINCT FROM 'compromise'
+                      AND revoked_at > $2))`,
           [verificationMethodId, at],
         );
         return rows.length === 0 ? null : rowToEntry(rows[0].document);
@@ -308,13 +331,14 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
         await client.query(
           `INSERT INTO ${this.tableName}
                (authority_id, verification_method_id, did, document,
-                onboarded_at, valid_until, revoked_at)
-           VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+                onboarded_at, valid_until, revoked_at, revocation_reason)
+           VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8)
            ON CONFLICT (authority_id, verification_method_id) DO UPDATE
                SET did = EXCLUDED.did,
                    document = EXCLUDED.document,
                    valid_until = EXCLUDED.valid_until,
-                   revoked_at = EXCLUDED.revoked_at`,
+                   revoked_at = EXCLUDED.revoked_at,
+                   revocation_reason = EXCLUDED.revocation_reason`,
           [
             entry.authorityId,
             entry.verificationMethodId,
@@ -323,6 +347,7 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
             entry.onboardedAt,
             entry.validUntil ?? null,
             entry.revokedAt ?? null,
+            entry.revocationReason ?? null,
           ],
         );
         await client.query("COMMIT");
@@ -368,7 +393,12 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
    * a real timestamptz parameter — not stuffed into the JSONB via a
    * text cast, which would mismatch the column's own type.
    */
-  async revokeKey(authorityId: string, verificationMethodId: string, revokedAt: Date): Promise<void> {
+  async revokeKey(
+    authorityId: string,
+    verificationMethodId: string,
+    revokedAt: Date,
+    reason: "rotation" | "compromise",
+  ): Promise<void> {
     const pool = await this.getPool();
     const client = await pool.connect();
     try {
@@ -383,11 +413,15 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
         return;
       }
       const entry = rowToEntry(rows[0].document);
-      const updated: TrustAnchorEntry = { ...entry, revokedAt: toPydanticIsoString(revokedAt) };
+      const updated: TrustAnchorEntry = {
+        ...entry,
+        revokedAt: toPydanticIsoString(revokedAt),
+        revocationReason: reason,
+      };
       await client.query(
-        `UPDATE ${this.tableName} SET document = $3::jsonb, revoked_at = $4
+        `UPDATE ${this.tableName} SET document = $3::jsonb, revoked_at = $4, revocation_reason = $5
          WHERE authority_id = $1 AND verification_method_id = $2`,
-        [authorityId, verificationMethodId, JSON.stringify(updated), revokedAt],
+        [authorityId, verificationMethodId, JSON.stringify(updated), revokedAt, reason],
       );
     } finally {
       client.release();
@@ -400,11 +434,11 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
    * revokeKey(), so the document/column sync fix revokeKey() already
    * gets is not duplicated here.
    */
-  async revokeAuthority(authorityId: string, revokedAt: Date): Promise<void> {
+  async revokeAuthority(authorityId: string, revokedAt: Date, reason: "rotation" | "compromise"): Promise<void> {
     const history = await this.getHistory(authorityId);
     for (const entry of history) {
       if (!entry.revokedAt) {
-        await this.revokeKey(authorityId, entry.verificationMethodId, revokedAt);
+        await this.revokeKey(authorityId, entry.verificationMethodId, revokedAt, reason);
       }
     }
   }

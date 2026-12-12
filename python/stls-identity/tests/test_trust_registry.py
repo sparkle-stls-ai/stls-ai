@@ -147,7 +147,7 @@ async def test_list_active_excludes_revoked(store):
     active = await store.list_active()
     assert {e.authority_id for e in active} == {"a", "b"}
 
-    await store.revoke_authority("b", dt.datetime.now(dt.timezone.utc))
+    await store.revoke_authority("b", dt.datetime.now(dt.timezone.utc), reason="rotation")
 
     active_after = await store.list_active()
     assert {e.authority_id for e in active_after} == {"a"}
@@ -246,10 +246,77 @@ async def test_revoke_key_invalidates_even_within_original_validity_window(store
 
     # compromissione scoperta oggi, retroattiva a un momento PRIMA di mid_window
     revoked_at = onboarded_at + dt.timedelta(days=5)
-    await store.revoke_key("sparkle", "did:web:sofia.sparkle.example.com#key-1", revoked_at)
+    await store.revoke_key(
+        "sparkle", "did:web:sofia.sparkle.example.com#key-1", revoked_at, reason="compromise",
+    )
 
     assert await store.get_key_valid_at(
         "sparkle", "did:web:sofia.sparkle.example.com#key-1", mid_window,
+    ) is None
+
+
+async def test_revoke_key_with_compromise_reason_rejects_even_backdated_claims(store):
+    """Issue #102: `at` is whatever the CALLER (e.g. an attacker holding
+    the compromised key) claims a signature's creation time was — it is
+    never independently verified. A "compromise" revocation must
+    therefore reject the key for EVERY `at`, including one claimed to
+    be BEFORE revoked_at, not just at-or-after it. This is the gap the
+    pre-existing test above never actually covered (it only checked a
+    timestamp after revoked_at)."""
+    keystore = InMemoryIdentityKeystore()
+    _, pub, _ = bootstrap_signing_key("sparkle-key-1", keystore)
+
+    onboarded_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=30)
+    await store.put(build_trust_anchor_entry(
+        authority_id="sparkle", did="did:web:sofia.sparkle.example.com",
+        verification_method_id="did:web:sofia.sparkle.example.com#key-1",
+        public_key=pub, onboarded_at=onboarded_at,
+    ))
+
+    revoked_at = onboarded_at + dt.timedelta(days=10)
+    await store.revoke_key(
+        "sparkle", "did:web:sofia.sparkle.example.com#key-1", revoked_at, reason="compromise",
+    )
+
+    # un attaccante firma oggi ma mente su `created`, dichiarando un
+    # istante PRIMA della revoca — deve comunque essere rifiutato.
+    backdated_claim = revoked_at - dt.timedelta(days=5)
+    assert await store.get_key_valid_at(
+        "sparkle", "did:web:sofia.sparkle.example.com#key-1", backdated_claim,
+    ) is None
+    assert await store.get_key_valid_at_by_verification_method(
+        "did:web:sofia.sparkle.example.com#key-1", backdated_claim,
+    ) is None
+
+
+async def test_revoke_key_with_rotation_reason_keeps_windowed_historical_validity(store):
+    """Contrapposto al test precedente: una revoca con reason="rotation"
+    (ritiro di una key generation senza sospetto di compromissione)
+    deve preservare il comportamento storico — una firma genuinamente
+    fatta PRIMA di revoked_at resta verificabile."""
+    keystore = InMemoryIdentityKeystore()
+    _, pub, _ = bootstrap_signing_key("sparkle-key-1", keystore)
+
+    onboarded_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=30)
+    await store.put(build_trust_anchor_entry(
+        authority_id="sparkle", did="did:web:sofia.sparkle.example.com",
+        verification_method_id="did:web:sofia.sparkle.example.com#key-1",
+        public_key=pub, onboarded_at=onboarded_at,
+    ))
+
+    revoked_at = onboarded_at + dt.timedelta(days=10)
+    await store.revoke_key(
+        "sparkle", "did:web:sofia.sparkle.example.com#key-1", revoked_at, reason="rotation",
+    )
+
+    before_revocation = revoked_at - dt.timedelta(days=5)
+    assert await store.get_key_valid_at(
+        "sparkle", "did:web:sofia.sparkle.example.com#key-1", before_revocation,
+    ) is not None
+
+    after_revocation = revoked_at + dt.timedelta(days=1)
+    assert await store.get_key_valid_at(
+        "sparkle", "did:web:sofia.sparkle.example.com#key-1", after_revocation,
     ) is None
 
 
@@ -267,10 +334,11 @@ async def test_revoke_authority_revokes_every_key_generation(store):
         verification_method_id="did:web:sofia.sparkle.example.com#key-2", public_key=pub_2,
     ))
 
-    await store.revoke_authority("sparkle", dt.datetime.now(dt.timezone.utc))
+    await store.revoke_authority("sparkle", dt.datetime.now(dt.timezone.utc), reason="compromise")
 
     history = await store.get_history("sparkle")
     assert all(e.revoked_at is not None for e in history)
+    assert all(e.revocation_reason == "compromise" for e in history)
 
 
 # ---------------------------------------------------------------------------
@@ -334,7 +402,7 @@ async def test_client_refresh_drops_revoked_authority_from_cache(store):
     await client.refresh()
     assert client.resolve(vm_id) is not None
 
-    await store.revoke_authority("b", dt.datetime.now(dt.timezone.utc))
+    await store.revoke_authority("b", dt.datetime.now(dt.timezone.utc), reason="rotation")
     await client.refresh()
 
     assert client.resolve(vm_id) is None
@@ -558,7 +626,7 @@ async def test_get_anchor_404_for_revoked(store, http_client):
         authority_id="b", did="did:web:b.example.com",
         verification_method_id="did:web:b.example.com#key-1", public_key=pub,
     ))
-    await store.revoke_authority("b", dt.datetime.now(dt.timezone.utc))
+    await store.revoke_authority("b", dt.datetime.now(dt.timezone.utc), reason="rotation")
 
     resp = await http_client.get("/trust-registry/anchors/b")
     assert resp.status_code == 404

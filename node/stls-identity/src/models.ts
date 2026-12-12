@@ -266,4 +266,18 @@ export interface TrustAnchorEntry {
   onboardedAt: string; // ISO-8601 (UTC)
   validUntil?: string | null;
   revokedAt?: string | null;
+  /**
+   * Why revokedAt was set (issue #102) — undefined/null whenever
+   * revokedAt is unset. "compromise" makes getKeyValidAt()/
+   * getKeyValidAtByVerificationMethod() refuse this key for ANY
+   * claimed signing time, including one before revokedAt — otherwise
+   * an attacker holding the compromised key could sign a credential
+   * today, lie about `proof.created` being from before the
+   * revocation, and still have it resolve via the historical-key
+   * fallback. "rotation" keeps the narrower, original behavior
+   * (reject only from revokedAt onward). A row revoked before this
+   * field existed, with no reason on record, is treated as "rotation"
+   * (unchanged behavior).
+   */
+  revocationReason?: "rotation" | "compromise" | null;
 }

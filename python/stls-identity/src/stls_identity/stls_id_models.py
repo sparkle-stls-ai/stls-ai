@@ -502,6 +502,22 @@ class TrustAnchorEntry(BaseModel):
     TrustAnchorRegistryStoreBase.revoke_authority), which revokes every
     key generation at once."""
 
+    revocation_reason: Literal["rotation", "compromise"] | None = None
+    """Why `revoked_at` was set (issue #102) — None whenever revoked_at
+    is None. "compromise" makes get_key_valid_at()/
+    get_key_valid_at_by_verification_method() refuse this key for ANY
+    claimed signing time, including one before revoked_at: otherwise an
+    attacker holding the compromised key could sign a credential today,
+    lie about `proof.created` being from before the revocation, and
+    still have it resolve via the historical-key fallback — exactly the
+    attack issue #102 reported. "rotation" keeps the older, narrower
+    behavior (reject only for a claimed time at-or-after revoked_at),
+    for the case where a key generation is retired without being
+    compromised and signatures genuinely made before that point should
+    stay verifiable. A row revoked before this field existed, with no
+    reason on record, is treated as "rotation" (unchanged behavior) —
+    see TrustAnchorRegistryStoreBase.revoke_key()."""
+
 
 CredentialSubject.model_rebuild()
 VerifiableCredential.model_rebuild()
