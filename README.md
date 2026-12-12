@@ -80,8 +80,9 @@ cross-language tests, not just "should be compatible"
 (`node/stls-core`, `node/stls-identity`, `node/stls-mcp`).
 `stls-a2a` is Python-only today.
 
-A Java/JVM port of `stls-core` (`java/stls-core`) is in progress —
-every package is ported now, including a native Arqit provider (talks
+A Java/JVM port of `stls-core` (`java/stls-core`) is done —
+`stls-identity`/`stls-a2a`/`stls-mcp` have no Java port yet, but
+every one of `stls-core`'s own packages is ported, including a native Arqit provider (talks
 to the real Arqit Java SDK in-process, no sidecar). That provider has
 since been verified against the real Arqit cloud end-to-end, including
 P2P session-key agreement (a committed, skip-by-default test —
@@ -97,10 +98,14 @@ against all three providers, `arqit` against the real cloud (issue
 Spring's own classpath are kept apart via an isolated classloader,
 `ArqitIsolatedClassLoader`, built only if `KEY_PROVIDER_NAME=arqit` is
 actually used — a `base`/`pqc`-only deployment carries none of that
-complexity). Still in progress: issue #105 (Redis-backed
-identity-challenge cache) isn't ported here yet, and there's no
-`21_`-style sample exercising the protocol-hardening trio in Java yet
-either (only the pre-hardening `20_*_springboot` pair above). This
+complexity). Issue #105 (Redis-backed identity-challenge cache) isn't
+ported here, and there's no `21_`-style sample exercising the
+protocol-hardening trio in Java either (only the pre-hardening
+`20_*_springboot` pair above) — both deliberately deferred until
+`stls-identity`/`stls-a2a`/`stls-mcp` get a Java port too: #105's cache
+exists in `python`/`node` `stls-core` purely to back `stls-mcp`/
+`stls-a2a`'s identity-presentation flow, and a hardening-trio sample
+makes more sense alongside those packages than on its own. This
 package isn't published anywhere (Maven Central, GitHub Packages) —
 issue #95, descoped rather than blocked: verifying the `ai.stls`
 namespace needs DNS access to `stls.ai` that nobody on this project
@@ -121,7 +126,7 @@ stls-ai/
 │   ├── stls-identity/     # TypeScript port of python/stls-identity
 │   └── stls-mcp/          # TypeScript port of python/stls-mcp
 ├── java/
-│   └── stls-core/         # Java/JVM port of python/stls-core (in progress — see its README)
+│   └── stls-core/         # Java/JVM port of python/stls-core (done — see its README)
 └── samples/
     ├── client/             # example A2A/MCP clients (plain SDK, secure React chat client)
     ├── server/             # example agent servers across frameworks and providers
@@ -141,7 +146,7 @@ stls-ai/
 | [`stls-core`](node/stls-core) | Node.js ≥20 / TS | 0.1.16 | TypeScript port of `python/stls-core` — bit-compatible wire format, cross-language tested, including the optional long-term identity signature + version negotiation (issues #99/#106) and anti-replay window (issue #100). |
 | [`stls-identity`](node/stls-identity) | Node.js ≥20 / TS | 0.1.13 | TypeScript port of `python/stls-identity` — same DID/VC wire format, cross-language tested. |
 | [`stls-mcp`](node/stls-mcp) | Node.js ≥20 / TS | 0.1.15 | TypeScript port of `python/stls-mcp` — same dual-endpoint design, verified against the Python server/client; optional anti-replay window (issue #100), long-term handshake identity (#99) applies automatically via `stls-core`. |
-| [`stls-core`](java/stls-core) | Java ≥17 | 0.1.16 | **In progress** — Java/JVM port of `python/stls-core`. Crypto core, the `base` and `pqc` providers (BouncyCastle, ML-KEM-768 + X25519), in-memory and Redis-backed session caches, both handshake flows, the client-side HTTP handshake driver (`java.net.http.HttpClient`, no new dependency), the provider factories, at-rest encryption, API-key auth (incl. Postgres/Redis loaders and a background refresher), the full Arqit provider (key-store layer plus a native SDK-calling provider that talks to the real Arqit Java SDK in-process, no sidecar — `KeyProviderFactory` resolves it reflectively so the module still builds without the proprietary jars), and the protocol-hardening trio (long-term handshake identity + version negotiation, issues #99/#106; anti-replay window, issue #100) are ported and tested (a full client/server handshake + encrypted round trip works end to end over real HTTP, against `base`/`pqc`, with sessions surviving via a real Redis); the Arqit provider has since been verified against the real Arqit cloud too, including P2P session-key agreement, via a committed skip-by-default test (`ArqitRealCloudEndToEndTest`); found and fixed a real bug shared identically with `arqit_py` along the way, see its README for status. The #99/#106/#100 trio is cross-language verified in all 6 signature directions plus two real end-to-end handshakes against live Python and Node clients. Issue #105 (Redis-backed identity-challenge cache) is not yet ported here, and there's no `21_`-style sample exercising the hardening trio in Java yet. Its actual motivating use case, a real Spring Boot webservice, now has a working sample pair (`samples/{server,client}/20_*_springboot`), verified PASS against all three providers, `arqit` via an isolated classloader (issue #110) that keeps its FIPS BouncyCastle requirement off the app's own classpath. Not published to Maven Central/GitHub Packages (issue #95, descoped — see its own README). |
+| [`stls-core`](java/stls-core) | Java ≥17 | 0.1.16 | **Done** (`stls-identity`/`stls-a2a`/`stls-mcp` have no Java port yet — see below) — Java/JVM port of `python/stls-core`. Crypto core, the `base` and `pqc` providers (BouncyCastle, ML-KEM-768 + X25519), in-memory and Redis-backed session caches, both handshake flows, the client-side HTTP handshake driver (`java.net.http.HttpClient`, no new dependency), the provider factories, at-rest encryption, API-key auth (incl. Postgres/Redis loaders and a background refresher), the full Arqit provider (key-store layer plus a native SDK-calling provider that talks to the real Arqit Java SDK in-process, no sidecar — `KeyProviderFactory` resolves it reflectively so the module still builds without the proprietary jars), and the protocol-hardening trio (long-term handshake identity + version negotiation, issues #99/#106; anti-replay window, issue #100) are ported and tested (a full client/server handshake + encrypted round trip works end to end over real HTTP, against `base`/`pqc`, with sessions surviving via a real Redis); the Arqit provider has since been verified against the real Arqit cloud too, including P2P session-key agreement, via a committed skip-by-default test (`ArqitRealCloudEndToEndTest`); found and fixed a real bug shared identically with `arqit_py` along the way, see its README for status. The #99/#106/#100 trio is cross-language verified in all 6 signature directions plus two real end-to-end handshakes against live Python and Node clients. Issue #105 (Redis-backed identity-challenge cache) deliberately not ported here — it exists in `python`/`node` `stls-core` purely to back `stls-mcp`/`stls-a2a`'s identity-presentation flow, neither of which has a Java port yet to need it for; revisit once one does. Its actual motivating use case, a real Spring Boot webservice, now has a working sample pair (`samples/{server,client}/20_*_springboot`), verified PASS against all three providers, `arqit` via an isolated classloader (issue #110) that keeps its FIPS BouncyCastle requirement off the app's own classpath. Not published to Maven Central/GitHub Packages (issue #95, descoped — see its own README). |
 
 Each package README documents its own installation, configuration, and
 internals in depth — this document stays at the level of the whole

@@ -45,7 +45,12 @@ window (#100) — has also now landed, with full cross-language
 signature interop and two real end-to-end handshakes against Python
 and Node clients confirmed; issue #105 (the Redis-backed
 `PendingChallengeCache` / identity-challenge cache) has **not** been
-ported here yet. See [Porting status](#porting-status).
+ported here yet — deliberately deferred, not forgotten: it exists in
+`python`/`node` `stls-core` purely as infrastructure for
+`stls-mcp`/`stls-a2a`'s identity-presentation challenge flow, and
+neither of those has a Java port yet either, so there's no consumer
+here to port it for. Revisit once `java/stls-mcp` or `java/stls-a2a`
+exists. See [Porting status](#porting-status).
 
 Issue #94's actual motivating use case — this package used from a real
 Spring Boot webservice — now has a working sample pair:
