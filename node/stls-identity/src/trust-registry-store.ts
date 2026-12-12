@@ -173,6 +173,13 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
    * (authorityId, verificationMethodId): one row per key generation,
    * not one row per Authority — that's the schema change that makes
    * key history possible.
+   *
+   * The ALTER TABLE below (issue #102) is this package's migration
+   * mechanism for a table created by an EARLIER version of this file,
+   * before revocation_reason existed — CREATE TABLE IF NOT EXISTS
+   * alone does nothing to a table that already exists. ADD COLUMN IF
+   * NOT EXISTS is idempotent, safe to run on every call (including a
+   * freshly created table, where it's a no-op).
    */
   getDdl(): string {
     return `
@@ -187,6 +194,7 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
           revocation_reason      TEXT,
           PRIMARY KEY (authority_id, verification_method_id)
       );
+      ALTER TABLE ${this.tableName} ADD COLUMN IF NOT EXISTS revocation_reason TEXT;
       CREATE INDEX IF NOT EXISTS ${this.tableName}_current_idx
           ON ${this.tableName} (authority_id) WHERE valid_until IS NULL;
     `;
@@ -249,7 +257,7 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
              AND onboarded_at <= $3
              AND (valid_until IS NULL OR valid_until > $3)
              AND (revoked_at IS NULL
-                  OR (revocation_reason IS DISTINCT FROM 'compromise'
+                  OR (revocation_reason = 'rotation'
                       AND revoked_at > $3))`,
           [authorityId, verificationMethodId, at],
         );
@@ -279,7 +287,7 @@ export class PostgresTrustAnchorRegistryStore implements TrustAnchorRegistryStor
              AND onboarded_at <= $2
              AND (valid_until IS NULL OR valid_until > $2)
              AND (revoked_at IS NULL
-                  OR (revocation_reason IS DISTINCT FROM 'compromise'
+                  OR (revocation_reason = 'rotation'
                       AND revoked_at > $2))`,
           [verificationMethodId, at],
         );

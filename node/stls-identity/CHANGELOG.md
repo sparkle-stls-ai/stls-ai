@@ -32,6 +32,14 @@ of which this package is the TypeScript port.
   original, narrower behavior (reject only from the revocation instant
   onward), for a key generation retired with no suspicion of
   compromise, where genuinely older signatures should stay verifiable.
+  Fail-closed by construction: the lenient, windowed exception is
+  granted ONLY when `revocationReason` is explicitly `"rotation"` —
+  any other value, including a legacy `undefined`/`null` left by a row
+  revoked by an earlier version of this code (before this field
+  existed), is an absolute bar, same as an explicit `"compromise"`.
+  `getDdl()` now also emits `ALTER TABLE ... ADD COLUMN IF NOT EXISTS
+  revocation_reason`, so a table created by an earlier version picks
+  up the new column on next startup.
 
 ## [0.1.11] — 2026-12-11
 

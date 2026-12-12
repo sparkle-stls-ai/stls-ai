@@ -504,19 +504,20 @@ class TrustAnchorEntry(BaseModel):
 
     revocation_reason: Literal["rotation", "compromise"] | None = None
     """Why `revoked_at` was set (issue #102) — None whenever revoked_at
-    is None. "compromise" makes get_key_valid_at()/
-    get_key_valid_at_by_verification_method() refuse this key for ANY
-    claimed signing time, including one before revoked_at: otherwise an
-    attacker holding the compromised key could sign a credential today,
-    lie about `proof.created` being from before the revocation, and
-    still have it resolve via the historical-key fallback — exactly the
-    attack issue #102 reported. "rotation" keeps the older, narrower
-    behavior (reject only for a claimed time at-or-after revoked_at),
-    for the case where a key generation is retired without being
-    compromised and signatures genuinely made before that point should
-    stay verifiable. A row revoked before this field existed, with no
-    reason on record, is treated as "rotation" (unchanged behavior) —
-    see TrustAnchorRegistryStoreBase.revoke_key()."""
+    is None. Fail-closed by construction: get_key_valid_at()/
+    get_key_valid_at_by_verification_method() grant the lenient,
+    windowed historical exception ONLY when this is explicitly
+    "rotation" — a key generation retired with no suspicion of
+    compromise, where a signature genuinely made before revoked_at
+    should stay verifiable. ANY other value, including "compromise"
+    and None, refuses the key for every claimed signing time, even one
+    backdated to before revoked_at. This also covers a row revoked by
+    an EARLIER version of this code, before this field existed (None):
+    it is NOT assumed to have been a harmless rotation — an attacker
+    holding a key revoked for a real compromise, before this field
+    existed to record that, must not be able to resurrect it just
+    because nothing says why it was revoked. See
+    TrustAnchorRegistryStoreBase.revoke_key()."""
 
 
 CredentialSubject.model_rebuild()

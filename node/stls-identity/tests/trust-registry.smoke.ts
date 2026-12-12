@@ -35,7 +35,7 @@ class InMemoryTrustAnchorRegistryStore implements TrustAnchorRegistryStoreBase {
           e.verificationMethodId === verificationMethodId &&
           new Date(e.onboardedAt) <= at &&
           (!e.validUntil || new Date(e.validUntil) > at) &&
-          (!e.revokedAt || (e.revocationReason !== "compromise" && new Date(e.revokedAt) > at)),
+          (!e.revokedAt || (e.revocationReason === "rotation" && new Date(e.revokedAt) > at)),
       ) ?? null
     );
   }
@@ -47,7 +47,7 @@ class InMemoryTrustAnchorRegistryStore implements TrustAnchorRegistryStoreBase {
           e.verificationMethodId === verificationMethodId &&
           new Date(e.onboardedAt) <= at &&
           (!e.validUntil || new Date(e.validUntil) > at) &&
-          (!e.revokedAt || (e.revocationReason !== "compromise" && new Date(e.revokedAt) > at)),
+          (!e.revokedAt || (e.revocationReason === "rotation" && new Date(e.revokedAt) > at)),
       ) ?? null
     );
   }
@@ -282,6 +282,40 @@ class InMemoryTrustAnchorRegistryStore implements TrustAnchorRegistryStoreBase {
     await store2.getKeyValidAt("sparkle", "did:web:sofia.sparkle.example.com#key-1", backdatedClaim),
   );
   console.log("OK: T06b compromise revocation rejects backdated claims; rotation keeps windowed validity");
+}
+
+// T06c — issue #102 follow-up: a row revoked by an EARLIER version of
+// this code, before revocationReason existed (undefined/null), must
+// fail closed (treated as "compromise"), not be silently assumed to
+// have been a harmless rotation.
+{
+  const store = new InMemoryTrustAnchorRegistryStore();
+  const kp = ed25519.keygen();
+  const onboardedAt = new Date("2026-01-01T00:00:00.000Z");
+  const revokedAt = new Date("2026-01-10T00:00:00.000Z");
+  const backdatedClaim = new Date("2026-01-05T00:00:00.000Z");
+
+  await store.put(
+    buildTrustAnchorEntry({
+      authorityId: "sparkle",
+      did: "did:web:sofia.sparkle.example.com",
+      verificationMethodId: "did:web:sofia.sparkle.example.com#key-1",
+      publicKey: kp.publicKey,
+      onboardedAt,
+    }),
+  );
+  // simulates a revocation written before this field existed, bypassing
+  // revokeKey() (which now always requires a reason).
+  const legacyEntry = store.entries.find((e) => e.authorityId === "sparkle");
+  if (legacyEntry) {
+    legacyEntry.revokedAt = revokedAt.toISOString();
+    legacyEntry.revocationReason = undefined;
+  }
+  assert.equal(
+    await store.getKeyValidAt("sparkle", "did:web:sofia.sparkle.example.com#key-1", backdatedClaim),
+    null,
+  );
+  console.log("OK: T06c legacy revoked row with no recorded reason fails closed");
 }
 
 // T06 — PostgresTrustAnchorRegistryStore error paths (no real Postgres)

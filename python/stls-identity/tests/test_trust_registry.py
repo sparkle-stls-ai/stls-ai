@@ -320,6 +320,44 @@ async def test_revoke_key_with_rotation_reason_keeps_windowed_historical_validit
     ) is None
 
 
+async def test_legacy_revoked_row_with_no_reason_is_treated_as_compromise(store):
+    """Issue #102 follow-up: una riga revocata da una versione PRECEDENTE
+    di questo codice, prima che revocation_reason esistesse, ha
+    revoked_at impostato e revocation_reason NULL. Deve fallire chiuso
+    (trattata come "compromise"), non essere silenziosamente assunta
+    come una rotazione innocua — altrimenti una chiave revocata per
+    compromissione reale, prima che questo campo esistesse per
+    registrarlo, resterebbe sfruttabile anche dopo questo fix."""
+    keystore = InMemoryIdentityKeystore()
+    _, pub, _ = bootstrap_signing_key("sparkle-key-1", keystore)
+
+    onboarded_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=30)
+    await store.put(build_trust_anchor_entry(
+        authority_id="sparkle", did="did:web:sofia.sparkle.example.com",
+        verification_method_id="did:web:sofia.sparkle.example.com#key-1",
+        public_key=pub, onboarded_at=onboarded_at,
+    ))
+
+    # simula una revoca scritta da una versione precedente del codice,
+    # senza passare da revoke_key() (che oggi richiede sempre `reason`)
+    revoked_at = onboarded_at + dt.timedelta(days=10)
+    pool = await store._get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            f"UPDATE {store.table} SET revoked_at = $3, revocation_reason = NULL "
+            f"WHERE authority_id = $1 AND verification_method_id = $2",
+            "sparkle", "did:web:sofia.sparkle.example.com#key-1", revoked_at,
+        )
+
+    before_revocation = revoked_at - dt.timedelta(days=5)
+    assert await store.get_key_valid_at(
+        "sparkle", "did:web:sofia.sparkle.example.com#key-1", before_revocation,
+    ) is None
+    assert await store.get_key_valid_at_by_verification_method(
+        "did:web:sofia.sparkle.example.com#key-1", before_revocation,
+    ) is None
+
+
 async def test_revoke_authority_revokes_every_key_generation(store):
     keystore = InMemoryIdentityKeystore()
     _, pub_1, _ = bootstrap_signing_key("sparkle-key-1", keystore)

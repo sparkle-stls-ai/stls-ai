@@ -97,9 +97,13 @@ class TrustAnchorRegistryStoreBase(ABC):
         makes an old credential, signed with a since-rotated key, still
         verifiable — resolve using the credential's own signing time,
         not "now". `at` is caller-supplied and NOT independently
-        verified against reality (issue #102) — a revocation_reason of
-        "compromise" is therefore treated as an absolute bar regardless
-        of `at`, never just a cutoff `at` must fall before."""
+        verified against reality (issue #102) — fail-closed by
+        construction: a revoked key with `revocation_reason ==
+        "rotation"` gets the lenient, windowed treatment (reject only
+        for `at` at-or-after revoked_at); every OTHER value, including
+        "compromise" and a legacy None left by a row revoked before
+        this field existed, is an absolute bar for every `at`,
+        including one backdated to before revoked_at."""
 
     @abstractmethod
     async def get_key_valid_at_by_verification_method(
@@ -197,7 +201,14 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
 
         Primary key is (authority_id, verification_method_id): one row
         per key generation, not one row per Authority — that's the
-        schema change that makes key history possible."""
+        schema change that makes key history possible.
+
+        The ALTER TABLE below (issue #102) is this package's migration
+        mechanism for a table created by an EARLIER version of this
+        file, before revocation_reason existed — CREATE TABLE IF NOT
+        EXISTS alone does nothing to a table that already exists.
+        ADD COLUMN IF NOT EXISTS is idempotent, safe to run on every
+        call (including a freshly created table, where it's a no-op)."""
         return f"""
             CREATE TABLE IF NOT EXISTS {self._table} (
                 authority_id           TEXT        NOT NULL,
@@ -210,6 +221,7 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
                 revocation_reason      TEXT,
                 PRIMARY KEY (authority_id, verification_method_id)
             );
+            ALTER TABLE {self._table} ADD COLUMN IF NOT EXISTS revocation_reason TEXT;
             CREATE INDEX IF NOT EXISTS {self._table}_current_idx
                 ON {self._table} (authority_id) WHERE valid_until IS NULL;
         """
@@ -266,7 +278,7 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
                           AND onboarded_at <= $3
                           AND (valid_until IS NULL OR valid_until > $3)
                           AND (revoked_at IS NULL
-                               OR (revocation_reason IS DISTINCT FROM 'compromise'
+                               OR (revocation_reason = 'rotation'
                                    AND revoked_at > $3))""",
                     authority_id, verification_method_id, at,
                 )
@@ -292,7 +304,7 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
                           AND onboarded_at <= $2
                           AND (valid_until IS NULL OR valid_until > $2)
                           AND (revoked_at IS NULL
-                               OR (revocation_reason IS DISTINCT FROM 'compromise'
+                               OR (revocation_reason = 'rotation'
                                    AND revoked_at > $2))""",
                     verification_method_id, at,
                 )

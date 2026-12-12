@@ -27,9 +27,15 @@ verified against the code before being fixed.
   original, narrower behavior (reject only from the revocation instant
   onward), for a key generation retired with no suspicion of
   compromise, where genuinely older signatures should stay verifiable.
-  A pre-existing revoked row with no recorded reason is treated as
-  `"rotation"` (unchanged behavior) — this is a new, additive column,
-  not a backfill.
+  Fail-closed by construction: the lenient, windowed exception is
+  granted ONLY when `revocation_reason` is explicitly `"rotation"` —
+  any other value, including a legacy `None` left by a row revoked by
+  an earlier version of this code (before this field existed), is an
+  absolute bar, same as an explicit `"compromise"`. `get_ddl()` now
+  also emits `ALTER TABLE ... ADD COLUMN IF NOT EXISTS
+  revocation_reason`, so a table created by an earlier version picks
+  up the new column on next startup — `CREATE TABLE IF NOT EXISTS`
+  alone does nothing to a table that already exists.
 
 ## [0.1.11] — 2026-12-11
 
