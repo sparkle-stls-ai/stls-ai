@@ -7,6 +7,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.23] — 2026-12-12
+
+### Fixed
+- `SecureA2AHTTPMiddleware`'s identity-challenge `minted_at` now uses
+  `time.time()` instead of `time.monotonic()` (stls-core#105) —
+  required for correct freshness checking once
+  `IDENTITY_CHALLENGE_CACHE_BACKEND=redis` is set, since
+  `time.monotonic()`'s origin is arbitrary per process. No behavior
+  change on the default in-memory backend. The cache itself is now
+  built via `stls_core.PendingChallengeCacheFactory.build()` instead of
+  constructing `PendingChallengeCache` directly, so the backend follows
+  the env var like everywhere else.
+
+### Dependencies
+- `stls_core>=0.1.15` — `PendingChallengeCacheFactory` (issue #105).
+
+---
+
 ## [0.1.22] — 2026-12-11
 
 ### Changed

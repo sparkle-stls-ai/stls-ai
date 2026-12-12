@@ -55,7 +55,7 @@ import secrets
 import time
 from typing import Any, Awaitable, Callable, Dict, MutableMapping, Optional
 
-from stls_core import HEADER_SESSION_ID, PendingChallengeCache
+from stls_core import HEADER_SESSION_ID, PendingChallengeCacheBase, PendingChallengeCacheFactory
 
 from .stls_mcp_constants import ERR_IDENTITY_CHALLENGE_REQUIRED, HEADER_IDENTITY_PRESENTATION
 
@@ -137,6 +137,7 @@ class _AuthGateASGI:
         auth: Optional[AuthConfig] = None,
         api_key_manager: Optional[Any] = None,
         identity_verifier: Optional[Any] = None,
+        identity_challenges: Optional[PendingChallengeCacheBase] = None,
     ) -> None:
         """
         Args:
@@ -151,6 +152,14 @@ class _AuthGateASGI:
                 None (default) = disabled: zero header parsing, zero
                 challenge-cache use, zero behavior change for every
                 existing caller.
+            identity_challenges: issue #105 — the pending-challenge cache
+                backing the check above. None (default) = builds its own
+                via PendingChallengeCacheFactory.build() (in-process
+                memory, unless IDENTITY_CHALLENGE_CACHE_BACKEND=redis).
+                create_secure_mcp_app() builds ONE shared instance and
+                passes it to both of its wrap_with_auth() calls (plain
+                and STLS exposures) via this parameter, rather than
+                letting each open its own separate Redis connection.
         """
         self._app = app
         self._auth = auth
@@ -158,9 +167,13 @@ class _AuthGateASGI:
         self._identity_verifier = identity_verifier
         # Bounded, atomic-pop pending-challenge cache (issue #103) — only
         # ever populated when identity_verifier is configured; see
-        # _check_identity_async(). Same class as stls-a2a's
-        # SecureA2AHTTPMiddleware._identity_challenges.
-        self._identity_challenges = PendingChallengeCache()
+        # _check_identity_async(). Same backend contract as stls-a2a's
+        # SecureA2AHTTPMiddleware._identity_challenges. Backend selected
+        # by IDENTITY_CHALLENGE_CACHE_BACKEND (memory default, or redis
+        # for multi-replica servers — issue #105).
+        self._identity_challenges = identity_challenges or PendingChallengeCacheFactory.build(
+            ttl_seconds=_IDENTITY_CHALLENGE_TTL_SECONDS
+        )
 
     def _gate_enabled(self) -> bool:
         return (
@@ -272,10 +285,16 @@ class _AuthGateASGI:
         cached = self._identity_challenges.pop(session_id)
 
         if not presentation_header or cached is None or (
-            time.monotonic() - cached[1] > _IDENTITY_CHALLENGE_TTL_SECONDS
+            time.time() - cached[1] > _IDENTITY_CHALLENGE_TTL_SECONDS
         ):
             challenge = secrets.token_urlsafe(32)
-            self._identity_challenges.issue(session_id, challenge, time.monotonic())
+            # time.time(), not time.monotonic(): with
+            # IDENTITY_CHALLENGE_CACHE_BACKEND=redis (issue #105),
+            # minted_at is read back by a DIFFERENT replica's process,
+            # which has its own unrelated monotonic-clock origin — only
+            # a wall clock is comparable across processes. See
+            # stls_core_identity_challenge_cache.py's module docstring.
+            self._identity_challenges.issue(session_id, challenge, time.time())
             logger.info("Identity challenge issued for session_id=%s", session_id)
             return _Denial(
                 401, "Identity presentation required",
@@ -351,14 +370,20 @@ def wrap_with_auth(
     auth: Optional[AuthConfig] = None,
     api_key_manager: Optional[Any] = None,
     identity_verifier: Optional[Any] = None,
+    identity_challenges: Optional[PendingChallengeCacheBase] = None,
 ) -> ASGIApp:
     """
     Wraps an ASGI app with _AuthGateASGI if auth, api_key_manager, or
     identity_verifier are configured, otherwise returns it unchanged —
     no overhead, no behavior change from the pre-existing default.
+
+    identity_challenges (issue #105): forwarded as-is to _AuthGateASGI —
+    see its own docstring. None (default) = each call builds its own
+    cache.
     """
     if auth is None and api_key_manager is None and identity_verifier is None:
         return app
     return _AuthGateASGI(
         app, auth=auth, api_key_manager=api_key_manager, identity_verifier=identity_verifier,
+        identity_challenges=identity_challenges,
     )

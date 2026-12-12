@@ -54,16 +54,17 @@ import {
   HandshakeRequest,
   PQCHandshakeError,
   PQCHandshakeRequest,
+  PendingChallengeCacheFactory,
   SessionCache,
   SessionCacheFactory,
   performHandshake,
   performPqcHandshake,
 } from "stls-core";
-import type { ApiKeyManager, AuthConfig, KeySessionProvider } from "stls-core";
+import type { ApiKeyManager, AuthConfig, KeySessionProvider, PendingChallengeCacheBase } from "stls-core";
 
 import { MCP_PLAIN_PATH, MCP_STLS_PATH } from "./constants.js";
 import { encryptedHandler } from "./middleware.js";
-import { wrapWithAuth, type IdentityVerifierLike, type RequestHandler } from "./auth.js";
+import { wrapWithAuth, IDENTITY_CHALLENGE_TTL_MS, type IdentityVerifierLike, type RequestHandler } from "./auth.js";
 import type { VerifiedIdentityStore } from "./identity-context.js";
 
 export interface CreateSecureMcpAppOptions {
@@ -99,6 +100,17 @@ export interface CreateSecureMcpAppOptions {
    * tool to read back.
    */
   identityStore?: VerifiedIdentityStore;
+  /**
+   * Issue #105: the pending-challenge cache backing the identity
+   * check's challenge/response gate. Defaults to
+   * `PendingChallengeCacheFactory.build()` (in-process memory, unless
+   * IDENTITY_CHALLENGE_CACHE_BACKEND=redis) — only ever built when
+   * `identityVerifier` is set, so a caller that doesn't use identity
+   * presentation never connects to Redis for this. Pass your own
+   * instance to share one cache across multiple createSecureMcpApp()
+   * calls/replicas instead of letting each build its own.
+   */
+  identityChallengeCache?: PendingChallengeCacheBase;
   /**
    * If true (default), mounts `plainPath` as an external exposure. Set
    * false to expose this server over the encrypted channel only.
@@ -156,6 +168,14 @@ export async function createSecureMcpApp(
   const plainPath = normalizePath(options.plainPath ?? MCP_PLAIN_PATH);
   const cache = options.sessionCache ?? (await SessionCacheFactory.build());
 
+  // Issue #105: only built when identityVerifier is actually configured
+  // — a caller that never sets it never connects to Redis for this,
+  // same "zero behavior change when unused" posture as `cache` above.
+  const identityChallenges: PendingChallengeCacheBase | undefined = options.identityVerifier
+    ? options.identityChallengeCache
+      ?? (await PendingChallengeCacheFactory.build({ ttlSeconds: IDENTITY_CHALLENGE_TTL_MS / 1000 }))
+    : undefined;
+
   // ── Shared request logic: fresh McpServer + transport per request ──────
   const innerHandle: RequestHandler = async (request: Request): Promise<Response> => {
     const server = getServer();
@@ -184,6 +204,7 @@ export async function createSecureMcpApp(
         apiKeyManager: options.apiKeyManager,
         identityVerifier: options.identityVerifier,
         identityStore: options.identityStore,
+        identityChallenges,
       })
     : null;
 
@@ -199,6 +220,7 @@ export async function createSecureMcpApp(
       apiKeyManager: options.apiKeyManager,
       identityVerifier: options.identityVerifier,
       identityStore: options.identityStore,
+      identityChallenges,
     });
 
     // ── Handshake endpoints — always open, by design ──────────────────────

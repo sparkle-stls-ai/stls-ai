@@ -9,6 +9,34 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.15] — 2026-12-12
+
+1:1 port of [`python/stls-core` 0.1.15](../../python/stls-core/CHANGELOG.md) (issue #105).
+
+### Added
+- `RedisPendingChallengeCache` (`identity-challenge-cache-redis.ts`) —
+  Redis-backed backend for the pending identity-presentation challenge
+  store, for multi-replica server deployments: a challenge minted by
+  one `stls-mcp` server replica is now visible to whichever replica
+  handles the client's retry. `pop()` uses `GETDEL` (atomic
+  read+remove); `issue()` sets a native Redis TTL; `restoreIfAbsent()`
+  uses `SET` with `condition: "NX"` and restores only the REMAINING
+  TTL window (computed from the original `mintedAt`, `Date.now()` —
+  milliseconds, unchanged convention), not a fresh one. Optional
+  encryption at rest via `STLS_CORE_ATREST_KEY` (issue #20).
+- `PendingChallengeCacheBase` interface and `PendingChallengeCacheFactory`
+  (env-var-driven backend selection, `IDENTITY_CHALLENGE_CACHE_BACKEND`
+  — `memory` default | `redis`). `PendingChallengeCache` (in-memory) is
+  unchanged and stays synchronous — only the new Redis backend is
+  async; `PendingChallengeCacheBase`'s methods are typed
+  `T | Promise<T>` so one `await`-ing caller (`checkIdentity()` in
+  `stls-mcp`) works against either backend.
+- New env vars (Redis backend only — unset, nothing changes):
+  `IDENTITY_CHALLENGE_CACHE_BACKEND`, `IDENTITY_CHALLENGE_CACHE_REDIS_URL`,
+  `IDENTITY_CHALLENGE_CACHE_REDIS_NAMESPACE`.
+
+---
+
 ## [0.1.14] — 2026-12-11
 
 Version-only bump for cross-language number alignment with

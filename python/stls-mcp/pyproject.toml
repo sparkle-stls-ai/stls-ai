@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stls_mcp"
-version = "0.1.13"
+version = "0.1.14"
 description = "STLS extension of the Model Context Protocol — transparent application-layer symmetric encryption over Streamable HTTP, sharing the stls-core crypto/session/handshake/provider/auth layer with stls-a2a"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,7 +22,11 @@ dependencies = [
     # pairing with a pre-fix stls_core.
     # >=0.1.13: PendingChallengeCache (issue #103) — the bounded,
     # atomic-pop pending identity-challenge cache now imported here.
-    "stls_core>=0.1.13",
+    # >=0.1.15: PendingChallengeCacheFactory (issue #105) — Redis-backed
+    # multi-replica identity-challenge cache now imported here; also
+    # fixes a monotonic-vs-wall-clock mismatch in minted_at that only
+    # matters paired with a fixed stls_core.
+    "stls_core>=0.1.15",
     # Official MCP SDK — FastMCP + Streamable HTTP transport.
     # <2 upper bound to stay compatible until the stable v2 release
     # (beta expected 2026-06-30, stable 2026-07-27).

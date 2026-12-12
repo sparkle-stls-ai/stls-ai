@@ -39,6 +39,11 @@ handshake's HTTP POST, not just for tests.
   `/stls/handshake` (standard) and `/stls/pqc/handshake` (PQC).
 - **LRU+TTL session cache**: in-memory backend (default) or Redis-backed
   for multi-instance deployments. Configurable via `SESSION_CACHE_BACKEND`.
+- **Pending identity-presentation challenge cache**: bounded, atomic-pop
+  store used by stls-mcp's/stls-a2a's `identity_verifier` gate (issue
+  #103). In-memory backend (default) or Redis-backed for multi-replica
+  servers (issue #105), configurable via `IDENTITY_CHALLENGE_CACHE_BACKEND`
+  — `PendingChallengeCacheFactory.build()`.
 - **Interchangeable key providers**: three options with a common
   interface — `base` (fixed key, for development/test/CI), `arqit_py`
   (Arqit SKA-Platform™ via the native Python SDK, quantum-safe key
@@ -281,11 +286,15 @@ AUTH_LOADER_BACKEND=static      # "static" | "file" | "postgres"
 # Session limits
 STLS_SESSION_CACHE_MAX=256      # max SessionCache size (memory backend only)
 STLS_SESSION_TTL=3600           # session idle TTL (seconds)
+
+# Identity-presentation challenge cache: "memory" (default, single
+# instance) | "redis" (multi-replica servers, issue #105)
+IDENTITY_CHALLENGE_CACHE_BACKEND=memory
 ```
 
-See `.env.example` for the full list, organized into 9 sections (Key
+See `.env.example` for the full list, organized into 10 sections (Key
 Provider, Arqit, Session Cache, Auth, Redis, PostgreSQL, Symmetric Key
-Store, Session Store, Encryption at Rest).
+Store, Session Store, Encryption at Rest, Identity Challenge Cache).
 
 ## Testing
 

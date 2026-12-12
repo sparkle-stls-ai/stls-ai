@@ -274,6 +274,18 @@ the encrypted endpoint in practice: the plain MCP endpoint never
 carries that header, so the check is naturally a no-op there even when
 `identityVerifier` is configured.
 
+**Multi-replica servers (issue #105)**: the pending challenge minted on
+the first 401 is cached in-process by default
+(`PendingChallengeCache`), same as before this existed — fine for a
+single instance, but a retry landing on a DIFFERENT replica behind a
+load balancer with no sticky sessions won't find it there, and gets
+re-challenged (fails closed, not a security issue, just an extra round
+trip/potential loop). Set `IDENTITY_CHALLENGE_CACHE_BACKEND=redis` (see
+`node/stls-core`'s README/`.env.example`) to share pending challenges
+across replicas instead, or pass your own cache (built via
+`PendingChallengeCacheFactory.build()`) as `identityChallengeCache` to
+`createSecureMcpApp()`.
+
 #### Reaching the verified scope from inside a tool (issue #74)
 
 `identityVerifier.verifyRequest()`'s `ok`/`error` is only half the

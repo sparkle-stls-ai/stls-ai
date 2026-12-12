@@ -210,6 +210,30 @@ Redis layout identical to the Python side (`{prefix}:{session_id}` → JSON
 `{session_key, kid, created_at}`, sliding TTL) — a Redis instance shared
 between Node and Python clients/servers works with no changes needed.
 
+### 4b. Redis identity-challenge cache (multi-replica servers, issue #105)
+
+```ts
+import { PendingChallengeCacheFactory } from "stls-core";
+
+process.env.IDENTITY_CHALLENGE_CACHE_BACKEND = "redis";
+process.env.IDENTITY_CHALLENGE_CACHE_REDIS_URL = "redis://localhost:6379";
+
+// Promise: the redis backend must connect. Pass the SAME ttlSeconds the
+// caller enforces for freshness (stls-mcp's own IDENTITY_CHALLENGE_TTL_MS
+// / 1000) so the two never drift apart.
+const cache = await PendingChallengeCacheFactory.build({ ttlSeconds: 120 });
+```
+
+Only relevant when `identityVerifier` (DID/VC identity presentation,
+issue #15 gap #1 / #46) is configured on `createSecureMcpApp()` — pass
+the built cache as its `identityChallengeCache` option, or let it build
+one for you automatically as soon as `identityVerifier` is set. Without
+this (the default, in-process `PendingChallengeCache`), a challenge
+minted by one server replica is invisible to another handling the
+client's retry when there's no sticky-session load balancer — this
+closes that gap, same Redis-shared-state pattern as the session cache
+above.
+
 ### 5. API key authentication
 
 ```ts
@@ -407,6 +431,17 @@ ARQIT_PY_OWNER_LOCK_TTL=60        # seconds; device-level owner-lock TTL, SERVER
 # remote target, and has no retry of its own either way.
 STLS_HTTP_RETRY_ATTEMPTS=2               # extra attempts after the first; 0 disables retrying
 STLS_HTTP_RETRY_BACKOFF_SECONDS=1.0      # linear backoff unit: Nth retry waits N * this many seconds
+
+# Pending identity-presentation challenge cache (stls-mcp's wrapWithAuth()
+# identity check, issue #15 gap #1 / #46). memory (default): same
+# single-process posture as before this existed — breaks under a
+# horizontally-scaled server (multiple replicas, no sticky sessions): a
+# challenge minted by one replica is invisible to another handling the
+# client's retry. redis: shares pending challenges across replicas
+# (issue #105).
+IDENTITY_CHALLENGE_CACHE_BACKEND=memory          # memory (default) | redis
+IDENTITY_CHALLENGE_CACHE_REDIS_URL=redis://localhost:6379
+IDENTITY_CHALLENGE_CACHE_REDIS_NAMESPACE=stls:pc # Redis prefix, separate from stls:sc:*
 ```
 
 ## Testing

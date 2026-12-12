@@ -7,6 +7,34 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.14] — 2026-12-12
+
+1:1 port of [`python/stls-mcp` 0.1.14](../../python/stls-mcp/CHANGELOG.md) (issue #105).
+
+### Added
+- `createSecureMcpApp()`'s `identityChallengeCache` option and
+  `wrapWithAuth()`'s `identityChallenges` option (issue #105): lets a
+  caller share ONE `PendingChallengeCacheBase` instance across both of
+  `createSecureMcpApp()`'s internal `wrapWithAuth()` calls (plain and
+  STLS exposures), instead of each building its own separate cache —
+  previously true even for the in-memory default, now consolidated to
+  one, and matters for real when `IDENTITY_CHALLENGE_CACHE_BACKEND=redis`
+  opens a Redis connection per instance. `undefined` (default) =
+  unchanged behavior: one is built automatically (via
+  `PendingChallengeCacheFactory.build()`), only when `identityVerifier`
+  is actually configured.
+- `checkIdentity()`'s internal challenge-cache calls (`pop`/`issue`/
+  `restoreIfAbsent`) are now `await`ed, so it works correctly against
+  either the synchronous in-memory `PendingChallengeCache` (resolves
+  immediately, no behavior change) or the async
+  `RedisPendingChallengeCache`.
+
+### Dependencies
+- `stls-core@0.1.15` — `PendingChallengeCacheFactory`/
+  `PendingChallengeCacheBase`/`RedisPendingChallengeCache` (issue #105).
+
+---
+
 ## [0.1.13] — 2026-12-11
 
 1:1 port of `python/stls-mcp` 0.1.13.

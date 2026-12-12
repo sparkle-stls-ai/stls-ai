@@ -42,7 +42,7 @@
 
 import { randomBytes } from "node:crypto";
 import { HEADER_SESSION_ID, PendingChallengeCache } from "stls-core";
-import type { ApiKeyManager, AuthConfig, RequestLike } from "stls-core";
+import type { ApiKeyManager, AuthConfig, PendingChallengeCacheBase, RequestLike } from "stls-core";
 import { ERR_IDENTITY_CHALLENGE_REQUIRED, HEADER_IDENTITY_PRESENTATION, HEADER_VERIFIED_SESSION_ID } from "./constants.js";
 import type { VerifiedIdentityStore } from "./identity-context.js";
 
@@ -91,6 +91,19 @@ export interface WrapWithAuthOptions {
    * don't pass one.
    */
   identityStore?: VerifiedIdentityStore;
+  /**
+   * Issue #105: the pending-challenge cache backing checkIdentity()'s
+   * challenge/response gate. undefined (default) = a fresh in-process
+   * PendingChallengeCache, same as before this option existed — zero
+   * behavior change for every existing caller. Pass a
+   * RedisPendingChallengeCache (built via
+   * `PendingChallengeCacheFactory.build()`, async, hence not built
+   * inline here) for a multi-replica server deployment, so a challenge
+   * minted by one replica is visible to whichever replica handles the
+   * client's retry. See createSecureMcpApp()'s `identityChallengeCache`
+   * option in server.ts, which builds and injects this.
+   */
+  identityChallenges?: PendingChallengeCacheBase;
 }
 
 // Same value and reasoning as python/stls-mcp's own
@@ -98,7 +111,7 @@ export interface WrapWithAuthOptions {
 // _IDENTITY_CHALLENGE_TTL_SECONDS): long enough for a client to sign
 // and retry within a normal request round trip, short enough that a
 // captured, unused challenge doesn't stay exploitable indefinitely.
-const IDENTITY_CHALLENGE_TTL_MS = 120_000;
+export const IDENTITY_CHALLENGE_TTL_MS = 120_000;
 
 function toRequestLike(request: Request): RequestLike {
   const url = new URL(request.url);
@@ -156,7 +169,7 @@ function sendJsonError(
 async function checkIdentity(
   request: Request,
   identityVerifier: IdentityVerifierLike | undefined,
-  challenges: PendingChallengeCache,
+  challenges: PendingChallengeCacheBase,
   identityStore: VerifiedIdentityStore | undefined,
 ): Promise<Response | null> {
   if (!identityVerifier) {
@@ -171,13 +184,16 @@ async function checkIdentity(
   const presentationHeader = request.headers.get(HEADER_IDENTITY_PRESENTATION)?.trim();
   // Issue #103: pop() IS the read — there is no separate get(), so a
   // concurrent request for the same sessionId can never observe the
-  // same cached entry this one just claimed.
-  const cached = challenges.pop(sessionId);
+  // same cached entry this one just claimed. Issue #105: `await` here
+  // works correctly whether `challenges` is the sync in-memory cache
+  // (resolves immediately) or the async Redis-backed one — see
+  // PendingChallengeCacheBase's docstring in stls-core.
+  const cached = await challenges.pop(sessionId);
 
   if (!presentationHeader || !cached || Date.now() - cached.mintedAt > IDENTITY_CHALLENGE_TTL_MS) {
     // Same entropy as python/stls-mcp's secrets.token_urlsafe(32).
     const challenge = randomBytes(32).toString("base64url");
-    challenges.issue(sessionId, challenge, Date.now());
+    await challenges.issue(sessionId, challenge, Date.now());
     console.log(`stls-mcp: identity challenge issued for sessionId=${sessionId}`);
     return sendJsonError(401, "Identity presentation required", undefined, {
       code: ERR_IDENTITY_CHALLENGE_REQUIRED,
@@ -193,7 +209,7 @@ async function checkIdentity(
     console.error("stls-mcp: identityVerifier.verifyRequest() error:", err);
     // Not the client's fault — put the challenge back so a transient
     // identityVerifier outage doesn't force a re-sign.
-    challenges.restoreIfAbsent(sessionId, cached);
+    await challenges.restoreIfAbsent(sessionId, cached);
     return sendJsonError(503, "Identity verification service unavailable");
   }
 
@@ -239,8 +255,13 @@ export function wrapWithAuth(handler: RequestHandler, options: WrapWithAuthOptio
   // ever populated when identityVerifier is configured; see
   // checkIdentity(). Captured per wrapWithAuth() call, same lifetime
   // as the app it guards (mirrors python/stls-mcp's _AuthGateASGI
-  // instance-level cache).
-  const identityChallenges = new PendingChallengeCache();
+  // instance-level cache). options.identityChallenges (issue #105) lets
+  // a caller inject an already-connected RedisPendingChallengeCache for
+  // multi-replica deployments instead — see server.ts.
+  // wrapWithAuth() itself stays synchronous either way: building the
+  // default in-memory cache is sync, and a Redis-backed one is already
+  // built (async) by the caller before this runs.
+  const identityChallenges: PendingChallengeCacheBase = options.identityChallenges ?? new PendingChallengeCache();
 
   return async (request: Request): Promise<Response> => {
     // ── 1. Enterprise ApiKeyManager ──────────────────────────────────────

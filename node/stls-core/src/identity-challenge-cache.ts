@@ -3,6 +3,31 @@
  * ----------------------------
  * Port of python/stls-core/src/stls_core/stls_core_identity_challenge_cache.py.
  *
+ * Contents (issue #105 added the base interface and the factory; this
+ * file used to export only the concrete in-memory class as
+ * PendingChallengeCache):
+ *   - PendingChallengeCacheBase    : common interface, sync-or-async
+ *                                    (see below for why)
+ *   - PendingChallengeCache        : in-process LRU (default) — the
+ *                                    original class, unchanged
+ *   - PendingChallengeCacheFactory : selects the backend from
+ *                                    IDENTITY_CHALLENGE_CACHE_BACKEND
+ *   - RedisPendingChallengeCache lives in identity-challenge-cache-redis.ts
+ *     (separate file, same split as session.ts/session-redis.ts) and is
+ *     re-exported from here.
+ *
+ * Why PendingChallengeCacheBase's methods return `T | Promise<T>`
+ * instead of only `Promise<T>` (unlike session.ts's fully-async
+ * SessionCache): PendingChallengeCache (in-memory) stays synchronous on
+ * purpose — it has real synchronous callers/tests already in this
+ * codebase, and making it async would buy nothing (no Redis client
+ * involved). RedisPendingChallengeCache is necessarily async (node-redis
+ * has no synchronous mode). `await` on a plain, non-Promise value
+ * resolves it immediately on the next microtask — so a caller that
+ * always does `await cache.pop(id)` works correctly against either
+ * backend without needing to know which one it has. See auth.ts's
+ * checkIdentity() for that caller.
+ *
  * PendingChallengeCache — bounded, atomic-pop pending-challenge store
  * for stls-mcp's wrapWithAuth() identity-presentation gate (issue
  * #103). Factored out of a plain `Map<string, {challenge, mintedAt}>`
@@ -35,9 +60,16 @@
  * non-numeric env value become NaN, which compares false to
  * `>=` forever, silently disabling the bound entirely).
  *
- * Multi-replica sharing (Redis-backed) is a separate, bigger lift —
- * out of scope here by design (see issue #105): this stays a single-
- * process, in-memory structure, same posture as before this existed.
+ * Multi-replica sharing (issue #105): RedisPendingChallengeCache
+ * (identity-challenge-cache-redis.ts) closes the gap this file's
+ * previous version left open — if the server runs multiple replicas
+ * behind a load balancer without sticky sessions, a challenge minted by
+ * replica A used to be invisible to replica B handling the client's
+ * retry (this in-memory Map never left the process that minted it).
+ * This PendingChallengeCache class itself is unaffected — it remains
+ * exactly what it was, a single-process structure; PendingChallengeCacheFactory
+ * picks it for IDENTITY_CHALLENGE_CACHE_BACKEND=memory (the default) and
+ * RedisPendingChallengeCache for =redis.
  */
 
 export interface PendingChallenge {
@@ -45,7 +77,18 @@ export interface PendingChallenge {
   mintedAt: number;
 }
 
-export class PendingChallengeCache {
+/**
+ * Common interface for the pending identity-presentation challenge
+ * store — see the module docstring above for why methods return
+ * `T | Promise<T>` rather than only `Promise<T>`.
+ */
+export interface PendingChallengeCacheBase {
+  issue(sessionId: string, challenge: string, mintedAt: number): void | Promise<void>;
+  pop(sessionId: string): PendingChallenge | undefined | Promise<PendingChallenge | undefined>;
+  restoreIfAbsent(sessionId: string, entry: PendingChallenge): void | Promise<void>;
+}
+
+export class PendingChallengeCache implements PendingChallengeCacheBase {
   private readonly maxSize: number;
   // Map iteration order is insertion order; every issue() does a
   // delete-then-set on an existing key so it always lands last — the
@@ -130,5 +173,52 @@ export class PendingChallengeCache {
 
   get size(): number {
     return this.store.size;
+  }
+}
+
+export { RedisPendingChallengeCache } from "./identity-challenge-cache-redis.js";
+
+/**
+ * Builds the pending-challenge-cache backend based on
+ * IDENTITY_CHALLENGE_CACHE_BACKEND (issue #105). Mirrors
+ * python's PendingChallengeCacheFactory and session.ts's
+ * SessionCacheFactory.
+ *
+ * Environment variables (Redis backend only):
+ *   IDENTITY_CHALLENGE_CACHE_BACKEND          memory (default) | redis
+ *   IDENTITY_CHALLENGE_CACHE_REDIS_URL        redis://localhost:6379
+ *   IDENTITY_CHALLENGE_CACHE_REDIS_NAMESPACE  stls:pc
+ */
+export class PendingChallengeCacheFactory {
+  /**
+   * @param ttlSeconds Redis backend only — how long a minted challenge
+   *                   stays valid. Callers should pass their own
+   *                   freshness-check constant explicitly (e.g.
+   *                   stls-mcp's IDENTITY_CHALLENGE_TTL_MS / 1000)
+   *                   rather than relying on the default, so the two
+   *                   never drift apart.
+   * @param maxSize    In-memory backend only — forwarded to
+   *                   PendingChallengeCache (defaults to
+   *                   STLS_IDENTITY_CHALLENGE_CACHE_MAX as before).
+   */
+  static async build(options: { ttlSeconds?: number; maxSize?: number } = {}): Promise<PendingChallengeCacheBase> {
+    const backend = (process.env.IDENTITY_CHALLENGE_CACHE_BACKEND ?? "memory").trim().toLowerCase();
+
+    if (backend === "redis") {
+      const { RedisPendingChallengeCache } = await import("./identity-challenge-cache-redis.js");
+      return RedisPendingChallengeCache.connect({
+        url: process.env.IDENTITY_CHALLENGE_CACHE_REDIS_URL,
+        prefix: process.env.IDENTITY_CHALLENGE_CACHE_REDIS_NAMESPACE,
+        ttlSeconds: options.ttlSeconds,
+      });
+    }
+
+    if (backend === "memory") {
+      return new PendingChallengeCache(options.maxSize);
+    }
+
+    throw new Error(
+      `IDENTITY_CHALLENGE_CACHE_BACKEND='${backend}' not recognized. Supported values: 'memory' (default), 'redis'.`,
+    );
   }
 }
