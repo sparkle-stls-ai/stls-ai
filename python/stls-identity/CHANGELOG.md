@@ -2,6 +2,38 @@
 
 All relevant changes to this package, in reverse chronological order.
 
+## [0.1.13] — 2026-12-12
+
+Issue #101 (security), parts 1 and 2 (part 3, authenticated status-list
+freshness, is tracked as a separate issue).
+
+### Fixed
+
+- **`RequestPresentationVerifier.verify_request()` fetched a
+  credential's revocation status BEFORE verifying its issuer
+  signature.** A forged (unsigned, or signed with the wrong key)
+  credential would still trigger a real HTTP request to whatever URL
+  it named in `credentialStatus.statusListCredential` — handing an
+  attacker a signature-free way to make this service issue requests to
+  a URL of their choosing. Split `Sentinel.verify()` into
+  `verify_signature_and_window()` (no fetch) and the existing
+  `verify_not_revoked()` (the fetch-dependent part); `verify_request()`
+  now calls the former on every credential BEFORE resolving its status,
+  for both the plain-identity and delegation branches. A regression
+  test proves the status resolver is never invoked for an unsigned
+  credential.
+- **`fetch_status_bit()`'s status-list URL was fully attacker/issuer
+  controlled with no validation (SSRF).** Hardened: only `https` is
+  accepted; the host is resolved and every candidate address checked
+  against a loopback/RFC1918/link-local/multicast/reserved/cloud-metadata
+  blocklist before any connection is attempted; the real connection is
+  pinned to the validated address (via `extensions={"sni_hostname":
+  ...}` + `Host` header on the literal-IP URL) so a second, independent
+  DNS resolution can never return a different, unvalidated address
+  (DNS rebinding); redirects are rejected rather than followed; the
+  response body is capped at 10 MiB, read via streaming rather than
+  buffered whole.
+
 ## [0.1.12] — 2026-12-12
 
 Issue #102 (security): closes a real historical-key verification

@@ -122,8 +122,18 @@ class RequestPresentationVerifier:
 
             if len(shape) == 1:
                 (identity,) = shape
+                # issue #101: signature/validity FIRST, status fetch only
+                # after — verify_presentation_proof() above only proves the
+                # PRESENTATION wrapper is signed by a real holder key, not
+                # that the embedded credential's issuer signature is
+                # genuine. Fetching credential.credential_status's URL
+                # before checking that would let an attacker holding any
+                # recognized holder key embed a self-crafted credential
+                # with an arbitrary status-list URL and have us fetch it
+                # on their behalf before the forgery is ever caught.
+                await self._sentinel.verify_signature_and_window(identity)
                 fetch_time, revoked = await self._status_resolver(identity)
-                await self._sentinel.verify(
+                await self._sentinel.verify_not_revoked(
                     identity, status_bitstring_fetch_time=fetch_time, is_revoked=revoked,
                 )
                 return PresentationVerificationResult(
@@ -131,6 +141,12 @@ class RequestPresentationVerifier:
                 )
             else:
                 operational, grantor_identity = shape
+                # Same reasoning as above, for BOTH credentials carried in
+                # a delegation presentation — either one's
+                # credential_status could be forged independently, so
+                # both must verify before EITHER is fetched.
+                await self._sentinel.verify_signature_and_window(grantor_identity)
+                await self._sentinel.verify_signature_and_window(operational)
                 grantor_fetch_time, grantor_revoked = await self._status_resolver(grantor_identity)
                 operational_fetch_time, operational_revoked = await self._status_resolver(operational)
                 await self._sentinel.verify_delegation_chain(

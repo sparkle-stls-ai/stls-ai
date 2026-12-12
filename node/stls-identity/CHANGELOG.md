@@ -9,6 +9,38 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.13] — 2026-12-12
+
+1:1 port of `python/stls-identity` 0.1.13 (issue #101, security, parts
+1 and 2 — part 3, authenticated status-list freshness, is tracked as a
+separate issue).
+
+### Fixed
+
+- **`RequestPresentationVerifier.verifyRequest()` fetched a
+  credential's revocation status BEFORE verifying its issuer
+  signature.** A forged (unsigned, or signed with the wrong key)
+  credential would still trigger a real HTTP request to whatever URL
+  it named in `credentialStatus.statusListCredential` — handing an
+  attacker a signature-free way to make this service issue requests to
+  a URL of their choosing. Split `Sentinel.verify()` into
+  `verifySignatureAndWindow()` (no fetch) and the existing
+  `verifyNotRevoked()` (the fetch-dependent part); `verifyRequest()`
+  now calls the former on every credential BEFORE resolving its
+  status, for both the plain-identity and delegation branches.
+- **`fetchStatusBit()`'s status-list URL was fully attacker/issuer
+  controlled with no validation (SSRF).** Hardened: only `https` is
+  accepted; the host is resolved and every candidate address checked
+  against a loopback/RFC1918/link-local/multicast/reserved/cloud-metadata
+  blocklist up front, before any connection is attempted, via the new
+  `isPublicAddress()`/`assertHostResolvesToPublicAddress()`; the real
+  connection uses a custom `https.request()` `lookup` option
+  (`safeLookup()`) that re-validates and is the ONLY DNS resolution the
+  connection ever performs, so a second, independent resolution can
+  never hand back a different, unvalidated address (DNS rebinding);
+  redirects are rejected rather than followed; the response body is
+  capped at 10 MiB, read via streaming rather than buffered whole.
+
 ## [0.1.12] — 2026-12-12
 
 1:1 port of `python/stls-identity` 0.1.12 (issue #102, security).

@@ -111,11 +111,27 @@ export class RequestPresentationVerifier {
 
       if (shape.length === 1) {
         const [identity] = shape;
+        // issue #101: signature/validity FIRST, status fetch only
+        // after — verifyPresentationProof() above only proves the
+        // PRESENTATION wrapper is signed by a real holder key, not
+        // that the embedded credential's issuer signature is genuine.
+        // Fetching credentialStatus's URL before checking that would
+        // let an attacker holding any recognized holder key embed a
+        // self-crafted credential with an arbitrary status-list URL
+        // and have us fetch it on their behalf before the forgery is
+        // ever caught.
+        await this.sentinel.verifySignatureAndWindow(identity);
         const { fetchTime, isRevoked } = await this.statusResolver(identity);
-        await this.sentinel.verify(identity, { statusBitstringFetchTime: fetchTime, isRevoked });
+        this.sentinel.verifyNotRevoked(identity, { statusBitstringFetchTime: fetchTime, isRevoked });
         return { ok: true, requestorDid: identity.credentialSubject.id };
       } else {
         const [operational, grantorIdentity] = shape;
+        // Same reasoning as above, for BOTH credentials carried in a
+        // delegation presentation — either one's credentialStatus
+        // could be forged independently, so both must verify before
+        // EITHER is fetched.
+        await this.sentinel.verifySignatureAndWindow(grantorIdentity);
+        await this.sentinel.verifySignatureAndWindow(operational);
         const grantor = await this.statusResolver(grantorIdentity);
         const op = await this.statusResolver(operational);
         await this.sentinel.verifyDelegationChain(operational, {
