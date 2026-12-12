@@ -34,7 +34,7 @@ import json
 import logging
 import os
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Literal
 
 import asyncpg
 from cryptography.hazmat.primitives import serialization
@@ -96,7 +96,14 @@ class TrustAnchorRegistryStoreBase(ABC):
         valid_until-or-now) AND not revoked before `at`. This is what
         makes an old credential, signed with a since-rotated key, still
         verifiable — resolve using the credential's own signing time,
-        not "now"."""
+        not "now". `at` is caller-supplied and NOT independently
+        verified against reality (issue #102) — fail-closed by
+        construction: a revoked key with `revocation_reason ==
+        "rotation"` gets the lenient, windowed treatment (reject only
+        for `at` at-or-after revoked_at); every OTHER value, including
+        "compromise" and a legacy None left by a row revoked before
+        this field existed, is an absolute bar for every `at`,
+        including one backdated to before revoked_at."""
 
     @abstractmethod
     async def get_key_valid_at_by_verification_method(
@@ -131,17 +138,35 @@ class TrustAnchorRegistryStoreBase(ABC):
         first — audit trail, not used by the live verification path."""
 
     @abstractmethod
-    async def revoke_key(self, authority_id: str, verification_method_id: str, revoked_at: dt.datetime) -> None:
-        """Emergency revocation of ONE specific key generation (e.g.
-        suspected compromise) — stronger than rotation: get_key_valid_at()
-        must refuse this key even for timestamps before revoked_at that
-        would otherwise be inside its validity window."""
+    async def revoke_key(
+        self,
+        authority_id: str,
+        verification_method_id: str,
+        revoked_at: dt.datetime,
+        reason: Literal["rotation", "compromise"],
+    ) -> None:
+        """Revokes ONE specific key generation. `reason` is required
+        (issue #102) because the two cases need different read-side
+        behavior from get_key_valid_at()/get_key_valid_at_by_verification_method():
+        "compromise" refuses this key for ANY claimed signing time, even
+        one before revoked_at — otherwise an attacker holding the
+        compromised key could sign something today, lie about the
+        claimed time being from before the revocation, and still have
+        it resolve. "rotation" keeps the narrower, original behavior
+        (reject only from revoked_at onward), for a key generation
+        retired without being compromised, where signatures genuinely
+        made before that point should stay verifiable."""
 
     @abstractmethod
-    async def revoke_authority(self, authority_id: str, revoked_at: dt.datetime) -> None:
+    async def revoke_authority(
+        self,
+        authority_id: str,
+        revoked_at: dt.datetime,
+        reason: Literal["rotation", "compromise"],
+    ) -> None:
         """Offboards the Authority entirely — every key generation,
-        past and current, stops being trusted for anything from
-        revoked_at onward. Does NOT delete any row (audit)."""
+        past and current, revoked with the same `reason` (see
+        revoke_key()). Does NOT delete any row (audit)."""
 
     @abstractmethod
     async def close(self) -> None: ...
@@ -176,7 +201,14 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
 
         Primary key is (authority_id, verification_method_id): one row
         per key generation, not one row per Authority — that's the
-        schema change that makes key history possible."""
+        schema change that makes key history possible.
+
+        The ALTER TABLE below (issue #102) is this package's migration
+        mechanism for a table created by an EARLIER version of this
+        file, before revocation_reason existed — CREATE TABLE IF NOT
+        EXISTS alone does nothing to a table that already exists.
+        ADD COLUMN IF NOT EXISTS is idempotent, safe to run on every
+        call (including a freshly created table, where it's a no-op)."""
         return f"""
             CREATE TABLE IF NOT EXISTS {self._table} (
                 authority_id           TEXT        NOT NULL,
@@ -186,8 +218,10 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
                 onboarded_at           TIMESTAMPTZ NOT NULL,
                 valid_until            TIMESTAMPTZ,
                 revoked_at             TIMESTAMPTZ,
+                revocation_reason      TEXT,
                 PRIMARY KEY (authority_id, verification_method_id)
             );
+            ALTER TABLE {self._table} ADD COLUMN IF NOT EXISTS revocation_reason TEXT;
             CREATE INDEX IF NOT EXISTS {self._table}_current_idx
                 ON {self._table} (authority_id) WHERE valid_until IS NULL;
         """
@@ -243,7 +277,9 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
                         WHERE authority_id = $1 AND verification_method_id = $2
                           AND onboarded_at <= $3
                           AND (valid_until IS NULL OR valid_until > $3)
-                          AND (revoked_at IS NULL OR revoked_at > $3)""",
+                          AND (revoked_at IS NULL
+                               OR (revocation_reason = 'rotation'
+                                   AND revoked_at > $3))""",
                     authority_id, verification_method_id, at,
                 )
             if row is None:
@@ -267,7 +303,9 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
                         WHERE verification_method_id = $1
                           AND onboarded_at <= $2
                           AND (valid_until IS NULL OR valid_until > $2)
-                          AND (revoked_at IS NULL OR revoked_at > $2)""",
+                          AND (revoked_at IS NULL
+                               OR (revocation_reason = 'rotation'
+                                   AND revoked_at > $2))""",
                     verification_method_id, at,
                 )
             if row is None:
@@ -315,16 +353,18 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
                     f"""
                     INSERT INTO {self._table}
                         (authority_id, verification_method_id, did, document,
-                         onboarded_at, valid_until, revoked_at)
-                    VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+                         onboarded_at, valid_until, revoked_at, revocation_reason)
+                    VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8)
                     ON CONFLICT (authority_id, verification_method_id) DO UPDATE
                         SET did = EXCLUDED.did,
                             document = EXCLUDED.document,
                             valid_until = EXCLUDED.valid_until,
-                            revoked_at = EXCLUDED.revoked_at
+                            revoked_at = EXCLUDED.revoked_at,
+                            revocation_reason = EXCLUDED.revocation_reason
                     """,
                     entry.authority_id, entry.verification_method_id, entry.did,
                     json.dumps(payload), entry.onboarded_at, entry.valid_until, entry.revoked_at,
+                    entry.revocation_reason,
                 )
         logger.info(
             "PostgresTrustAnchorRegistryStore: upsert authority_id=%s verification_method_id=%s",
@@ -348,11 +388,17 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
             )
         return [self._row_to_entry(r["document"]) for r in rows]
 
-    async def revoke_key(self, authority_id: str, verification_method_id: str, revoked_at: dt.datetime) -> None:
+    async def revoke_key(
+        self,
+        authority_id: str,
+        verification_method_id: str,
+        revoked_at: dt.datetime,
+        reason: Literal["rotation", "compromise"],
+    ) -> None:
         """Read-modify-write, same lesson as the original single-key-per-
         authority revoke() bug this replaced: document (JSONB) and the
-        revoked_at column must be updated together in the SAME
-        statement, with revoked_at passed as a real timestamptz
+        revoked_at/revocation_reason columns must be updated together in
+        the SAME statement, with revoked_at passed as a real timestamptz
         parameter — not stuffed into the JSONB via a text cast, which
         mismatches the column's own type and is exactly the kind of
         divergence that made the old revoke() silently not work."""
@@ -370,19 +416,24 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
                 )
                 return
             entry = self._row_to_entry(row["document"])
-            updated = entry.model_copy(update={"revoked_at": revoked_at})
+            updated = entry.model_copy(update={"revoked_at": revoked_at, "revocation_reason": reason})
             payload = updated.model_dump(mode="json", by_alias=True, exclude_none=True)
             await conn.execute(
-                f"""UPDATE {self._table} SET document = $3::jsonb, revoked_at = $4
+                f"""UPDATE {self._table} SET document = $3::jsonb, revoked_at = $4, revocation_reason = $5
                     WHERE authority_id = $1 AND verification_method_id = $2""",
-                authority_id, verification_method_id, json.dumps(payload), revoked_at,
+                authority_id, verification_method_id, json.dumps(payload), revoked_at, reason,
             )
         logger.info(
-            "PostgresTrustAnchorRegistryStore: revoked key authority_id=%s verification_method_id=%s",
-            authority_id, verification_method_id,
+            "PostgresTrustAnchorRegistryStore: revoked key authority_id=%s verification_method_id=%s reason=%s",
+            authority_id, verification_method_id, reason,
         )
 
-    async def revoke_authority(self, authority_id: str, revoked_at: dt.datetime) -> None:
+    async def revoke_authority(
+        self,
+        authority_id: str,
+        revoked_at: dt.datetime,
+        reason: Literal["rotation", "compromise"],
+    ) -> None:
         """Revokes EVERY key generation for this Authority — implemented
         by reading the full history and revoking each row individually
         via revoke_key(), so the document/column sync fix that
@@ -390,8 +441,11 @@ class PostgresTrustAnchorRegistryStore(TrustAnchorRegistryStoreBase):
         history = await self.get_history(authority_id)
         for entry in history:
             if entry.revoked_at is None:
-                await self.revoke_key(authority_id, entry.verification_method_id, revoked_at)
-        logger.info("PostgresTrustAnchorRegistryStore: revoked ALL keys for authority_id=%s", authority_id)
+                await self.revoke_key(authority_id, entry.verification_method_id, revoked_at, reason)
+        logger.info(
+            "PostgresTrustAnchorRegistryStore: revoked ALL keys for authority_id=%s reason=%s",
+            authority_id, reason,
+        )
 
     @staticmethod
     def _row_to_entry(raw: Any) -> TrustAnchorEntry:

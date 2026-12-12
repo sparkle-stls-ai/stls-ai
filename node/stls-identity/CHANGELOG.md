@@ -9,6 +9,38 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.12] — 2026-12-12
+
+1:1 port of `python/stls-identity` 0.1.12 (issue #102, security).
+
+### Fixed
+
+- **A revoked Trust Anchor key can no longer be resurrected by lying
+  about a credential's signing time.** `proof.created` is never covered
+  by a credential's own signature (set only after signing), yet it was
+  the sole input used to decide which historical key to check a
+  signature against. An attacker holding an old, revoked key could
+  therefore sign a credential today, claim `created` was from before
+  the revocation, and have it verify — defeating key revocation for
+  the historical-verification fallback path entirely.
+  `TrustAnchorEntry` gains a `revocationReason` field
+  (`"rotation" | "compromise"`), now required on every call to
+  `revokeKey()`/`revokeAuthority()`. A `"compromise"` revocation makes
+  `getKeyValidAt()`/`getKeyValidAtByVerificationMethod()` refuse the
+  key for ANY claimed signing time, including one backdated to before
+  the revocation — closing the bypass. `"rotation"` keeps the
+  original, narrower behavior (reject only from the revocation instant
+  onward), for a key generation retired with no suspicion of
+  compromise, where genuinely older signatures should stay verifiable.
+  Fail-closed by construction: the lenient, windowed exception is
+  granted ONLY when `revocationReason` is explicitly `"rotation"` —
+  any other value, including a legacy `undefined`/`null` left by a row
+  revoked by an earlier version of this code (before this field
+  existed), is an absolute bar, same as an explicit `"compromise"`.
+  `getDdl()` now also emits `ALTER TABLE ... ADD COLUMN IF NOT EXISTS
+  revocation_reason`, so a table created by an earlier version picks
+  up the new column on next startup.
+
 ## [0.1.11] — 2026-12-11
 
 1:1 port of `python/stls-identity` 0.1.11 (issue #98, security).

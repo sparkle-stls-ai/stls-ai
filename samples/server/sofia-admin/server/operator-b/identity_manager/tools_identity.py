@@ -1039,7 +1039,7 @@ async def list_trust_anchors() -> dict:
         return {"error": str(e)}
 
 
-async def revoke_trust_anchor(authority_id: str) -> dict:
+async def revoke_trust_anchor(authority_id: str, reason: str) -> dict:
     """
     Offboards an Authority from the federation — closes EVERY key
     generation it ever had (history included), not just the current
@@ -1047,16 +1047,31 @@ async def revoke_trust_anchor(authority_id: str) -> dict:
 
     Args:
         authority_id: the id originally passed to onboard_trust_anchor.
+        reason: MUST be either "compromise" or "rotation" — there is no
+            safe default, pick deliberately (issue #102):
+            - "compromise": this Authority's key(s) are suspected to
+              have been stolen or leaked. Every credential this
+              Authority ever signed stops verifying, even one signed
+              long before today, with no exception. Use this whenever
+              there is ANY doubt about why the Authority is leaving.
+            - "rotation": purely administrative offboarding (e.g. a
+              contract ended) with NO suspicion the key itself was ever
+              compromised. Credentials genuinely signed before this
+              revocation keep verifying; only ones claiming a signing
+              time at or after `reason`'s revocation timestamp are
+              rejected.
 
     Returns:
         dict with 'revoked': True and 'authority_id', or {'error': '...'}.
     """
+    if reason not in ("compromise", "rotation"):
+        return {"error": "reason must be 'compromise' or 'rotation'"}
     d = await _deps()
     try:
         await d.trust_registry_store.revoke_authority(
-            authority_id, dt.datetime.now(dt.timezone.utc)
+            authority_id, dt.datetime.now(dt.timezone.utc), reason=reason
         )
-        return {"revoked": True, "authority_id": authority_id}
+        return {"revoked": True, "authority_id": authority_id, "reason": reason}
     except Exception as e:
         logger.error("revoke_trust_anchor error: %s", e)
         return {"error": str(e)}

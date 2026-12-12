@@ -266,4 +266,20 @@ export interface TrustAnchorEntry {
   onboardedAt: string; // ISO-8601 (UTC)
   validUntil?: string | null;
   revokedAt?: string | null;
+  /**
+   * Why revokedAt was set (issue #102) — undefined/null whenever
+   * revokedAt is unset. Fail-closed by construction: getKeyValidAt()/
+   * getKeyValidAtByVerificationMethod() grant the lenient, windowed
+   * historical exception ONLY when this is explicitly "rotation" — a
+   * key generation retired with no suspicion of compromise, where a
+   * signature genuinely made before revokedAt should stay verifiable.
+   * ANY other value, including "compromise" and a legacy
+   * undefined/null left by a row revoked before this field existed, is
+   * an absolute bar for every claimed signing time, including one
+   * backdated to before revokedAt — an attacker holding a key revoked
+   * for a real compromise before this field existed to record that
+   * must not be able to resurrect it just because nothing says why it
+   * was revoked.
+   */
+  revocationReason?: "rotation" | "compromise" | null;
 }
