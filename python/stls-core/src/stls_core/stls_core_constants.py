@@ -18,12 +18,13 @@ STLS_VERSION_2_0: str = "2.0"
 """
 Protocol version 2.0 (issues #99/#100/#106): a PQC handshake negotiated
 at this version or above carries a long-term identity signature over
-its transcript (see stls_core_handshake_identity.py), and the
-StlsTransport built from it uses anti-replay sequence numbers in the
-envelope's AAD (see stls_core_anti_replay.py). A session negotiated at
-"1.0" behaves exactly as before — no signature, no sequence numbers —
-so an old client/server on either side of a rolling deploy keeps
-working unchanged.
+its transcript (see stls_core_handshake_identity.py). Anti-replay
+(issue #100) tracks the envelope's existing IV instead of adding a
+sequence-number field, so it needs no wire-format change and applies
+the same way regardless of the negotiated version (see
+stls_core_anti_replay.py). A session negotiated at "1.0" simply skips
+the identity signature — so an old client/server on either side of a
+rolling deploy keeps working unchanged.
 """
 
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (STLS_VERSION, STLS_VERSION_2_0)

@@ -234,6 +234,48 @@ client's retry when there's no sticky-session load balancer — this
 closes that gap, same Redis-shared-state pattern as the session cache
 above.
 
+### 4c. Handshake identity, version negotiation & anti-replay (issues #99, #106, #100)
+
+```ts
+import {
+  StaticPinnedKeySigner,
+  StaticPinnedKeyVerifier,
+  performPqcHandshake,
+  verifyPqcHandshakeIdentity,
+  AntiReplayWindowFactory,
+} from "stls-core";
+
+// Server side: signs the handshake transcript if a signing key is
+// configured (reads STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_* if you don't
+// pass identitySigner explicitly — see .env.example).
+const response = await performPqcHandshake(pqcRequest, sessionCache, {
+  identitySigner: StaticPinnedKeySigner.fromEnv(), // undefined = no signature added
+});
+
+// Client side: verifies it against a pinned public key.
+const verifier = StaticPinnedKeyVerifier.fromEnv(); // undefined = no verification
+if (!verifyPqcHandshakeIdentity(response, nonce, verifier)) {
+  throw new Error("server identity signature missing or invalid — possible MITM");
+}
+
+// Anti-replay (#100), independent of the above: pass to
+// createSecureMcpApp({ antiReplay }) — undefined = disabled.
+const antiReplay = await AntiReplayWindowFactory.build();
+```
+
+Version negotiation (#106) needs no extra code: `generatePqcHandshakeRequest()`
+always offers every protocol version this build supports, and
+`performPqcHandshake()` negotiates the highest one both sides declare —
+an old client (no `supported_protocols` field) simply negotiates "1.0"
+with no signature, exactly as before #99/#106 existed.
+
+Not to be confused with `identityVerifier` above (#15/#46, DID/VC
+caller identity) — that checks WHO is calling; this checks WHICH
+SERVER the handshake actually reached. See
+`samples/server/21_server_protocol_hardening` for a full runnable demo
+of all three together, including the wrong-pinned-key and
+exact-replay rejection cases.
+
 ### 5. API key authentication
 
 ```ts
@@ -442,6 +484,25 @@ STLS_HTTP_RETRY_BACKOFF_SECONDS=1.0      # linear backoff unit: Nth retry waits 
 IDENTITY_CHALLENGE_CACHE_BACKEND=memory          # memory (default) | redis
 IDENTITY_CHALLENGE_CACHE_REDIS_URL=redis://localhost:6379
 IDENTITY_CHALLENGE_CACHE_REDIS_NAMESPACE=stls:pc # Redis prefix, separate from stls:sc:*
+
+# Handshake long-term identity & version negotiation (issues #99, #106).
+# Opt-in, both sides: unset changes nothing from before this existed.
+# See .env.example section 9 and README section "4c" above for the full
+# explanation and a runnable sample.
+STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_ED25519=     # server: base64 Ed25519 private key
+STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_MLDSA=       # server: base64 ML-DSA-65 secret key
+STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_ED25519=     # client: base64 Ed25519 public key
+STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_MLDSA=       # client: base64 ML-DSA-65 public key
+STLS_HANDSHAKE_IDENTITY_REQUIRED=false           # true: refuse a handshake that didn't negotiate the signed "2.0" protocol
+
+# Anti-replay window for post-handshake traffic (issue #100). Opt-in —
+# pass antiReplay=await AntiReplayWindowFactory.build() to
+# createSecureMcpApp(); undefined (default) = disabled.
+STLS_ANTI_REPLAY_BACKEND=memory                  # memory (default) | redis
+STLS_ANTI_REPLAY_WINDOW_SECONDS=300
+STLS_ANTI_REPLAY_REDIS_URL=redis://localhost:6379
+STLS_ANTI_REPLAY_REDIS_NAMESPACE=stls:ar
+STLS_ANTI_REPLAY_CACHE_MAX=100000                # in-memory backend only
 ```
 
 ## Testing

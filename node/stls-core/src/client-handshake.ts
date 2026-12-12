@@ -26,7 +26,13 @@ import {
   PQCHandshakeResponse,
   generatePqcHandshakeRequest,
   verifyPqcHandshakeProof,
+  verifyPqcHandshakeIdentity,
 } from "./handshake-pqc.js";
+import {
+  StaticPinnedKeyVerifier,
+  handshakeIdentityRequired,
+  type HandshakeIdentityVerifier,
+} from "./handshake-identity.js";
 import { KeyProviderClientPQC, KeySessionProviderPQC } from "./providers/pqc.js";
 import { requestWithRetry } from "./http-retry.js";
 
@@ -153,6 +159,16 @@ export interface PerformPqcClientHandshakeOptions {
   fetch?: FetchLike;
   /** See PerformClientHandshakeOptions.direction. */
   direction?: StlsDirection;
+  /**
+   * Issue #99: verifies the server's long-term identity signature.
+   * undefined (default) reads StaticPinnedKeyVerifier.fromEnv() (same
+   * undefined-means-env-default convention as PendingChallengeCacheFactory.build())
+   * — if neither trusted-key env var is set, that's also undefined, and
+   * no verification happens unless STLS_HANDSHAKE_IDENTITY_REQUIRED=true,
+   * in which case the handshake is refused outright instead of silently
+   * proceeding unauthenticated.
+   */
+  identityVerifier?: HandshakeIdentityVerifier;
 }
 
 /**
@@ -169,6 +185,7 @@ export async function performPqcClientHandshake(
 ): Promise<StlsClientSession> {
   const handshakePath = options.handshakePath ?? HANDSHAKE_PQC_PATH;
   const doFetch = options.fetch ?? globalThis.fetch;
+  const identityVerifier = options.identityVerifier ?? StaticPinnedKeyVerifier.fromEnv();
 
   // 1. Generate X25519 + ML-KEM-768 keypairs client-side.
   const pqcClient = new KeyProviderClientPQC();
@@ -228,6 +245,25 @@ export async function performPqcClientHandshake(
       throw new StlsHandshakeFailed(
         "PQC proof of possession invalid — the server did not derive the same " +
           "session_key. Possible attack or misconfiguration. Handshake rejected for safety.",
+      );
+    }
+
+    // 5b. Verify the server's long-term identity signature (issue #99) —
+    // closes the active-MITM gap the proof above cannot close (see
+    // verifyPqcHandshakeIdentity()'s docstring). Fails closed only if a
+    // verifier is actually configured, OR if REQUIRED is set — an
+    // unconfigured client with REQUIRED unset keeps today's behavior
+    // exactly (no verifier, no check, same as before #99).
+    if (!verifyPqcHandshakeIdentity(pqcResponse, nonce, identityVerifier)) {
+      throw new StlsHandshakeFailed(
+        "Server's long-term identity signature is missing or invalid — " +
+          "possible active MITM. Handshake rejected for safety.",
+      );
+    }
+    if (identityVerifier === undefined && handshakeIdentityRequired()) {
+      throw new StlsHandshakeFailed(
+        "STLS_HANDSHAKE_IDENTITY_REQUIRED is set but this client has no trusted " +
+          "key configured (STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_*)",
       );
     }
 

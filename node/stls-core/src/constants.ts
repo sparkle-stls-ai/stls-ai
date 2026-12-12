@@ -11,6 +11,28 @@
 // STLS protocol version, included in every encrypted envelope.
 export const STLS_VERSION = "1.0";
 
+/**
+ * Protocol version 2.0 (issues #99/#100/#106): a PQC handshake
+ * negotiated at this version or above carries a long-term identity
+ * signature over its transcript (see handshake-identity.ts).
+ * Anti-replay (issue #100) tracks the envelope's existing IV instead
+ * of adding a sequence-number field, so it needs no wire-format change
+ * and applies the same way regardless of the negotiated version (see
+ * anti-replay.ts). A session negotiated at "1.0" simply skips the
+ * identity signature — so an old client/server on either side of a
+ * rolling deploy keeps working unchanged.
+ */
+export const STLS_VERSION_2_0 = "2.0";
+
+/**
+ * All protocol versions this build of stls-core can speak, highest-
+ * capability last. generatePqcHandshakeRequest() offers this list;
+ * performPqcHandshake() negotiates the highest version BOTH sides
+ * declare support for (fails closed — PQCHandshakeError — if there is
+ * no overlap at all).
+ */
+export const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = [STLS_VERSION, STLS_VERSION_2_0];
+
 // HTTP headers
 export const HEADER_SESSION_ID = "X-STLS-Session-ID";
 export const HEADER_KID = "X-STLS-Kid";
@@ -52,6 +74,17 @@ export const ENV_AUTH_KEYS_FILE = "AUTH_KEYS_FILE";
 export const ENV_AUTH_PG_DSN = "AUTH_PG_DSN";
 export const ENV_AUTH_KEY_TTL = "AUTH_KEY_TTL";
 export const ENV_AUTH_REFRESH_INTERVAL = "AUTH_REFRESH_INTERVAL";
+
+// Long-term handshake identity (issue #99) — see handshake-identity.ts.
+export const ENV_HANDSHAKE_IDENTITY_REQUIRED = "STLS_HANDSHAKE_IDENTITY_REQUIRED";
+export const ENV_HANDSHAKE_SIGNING_KEY_ED25519 = "STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_ED25519";
+export const ENV_HANDSHAKE_SIGNING_KEY_MLDSA = "STLS_HANDSHAKE_IDENTITY_SIGNING_KEY_MLDSA";
+export const ENV_HANDSHAKE_TRUSTED_KEY_ED25519 = "STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_ED25519";
+export const ENV_HANDSHAKE_TRUSTED_KEY_MLDSA = "STLS_HANDSHAKE_IDENTITY_TRUSTED_KEY_MLDSA";
+
+// Anti-replay (issue #100) — see anti-replay.ts.
+export const ENV_ANTI_REPLAY_BACKEND = "STLS_ANTI_REPLAY_BACKEND";
+export const ENV_ANTI_REPLAY_WINDOW_SECONDS = "STLS_ANTI_REPLAY_WINDOW_SECONDS";
 
 // STLS handshake endpoints
 export const HANDSHAKE_PATH = "/stls/handshake";
