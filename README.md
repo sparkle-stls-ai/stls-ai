@@ -140,6 +140,11 @@ Each package README documents its own installation, configuration, and
 internals in depth — this document stays at the level of the whole
 system.
 
+Across all of them, the environment variables that configure caching,
+performance, horizontal scaling and protocol hardening have grown
+numerous enough to need their own reference: see
+[`ENVIRONMENT-VARIABLES.md`](ENVIRONMENT-VARIABLES.md).
+
 ## Key features
 
 - **Proof-of-possession handshake** — the session key is never
