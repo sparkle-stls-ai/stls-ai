@@ -258,7 +258,7 @@ STLS-AI is **dual-licensed**:
   of a commercial SaaS offering, without the AGPLv3's source-disclosure
   obligations. Contact **ettore.pulieri@tisparkle.com**.
 
-This applies to the six packages under `python/` and `node/` listed
+This applies to the seven packages under `python/` and `node/` listed
 above, each carrying its own `LICENSE` and `LICENSE-COMMERCIAL.md`.
 `samples/` is excluded from this grant (see above). Vendored Arqit
 SKA-Platform™ wheels (`*/arqit_wheels/`) remain under Arqit's own
@@ -273,7 +273,7 @@ their licenses, in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
 
 ## Contributing
 
-External contributions to the six dual-licensed packages require
+External contributions to the seven dual-licensed packages require
 signing the [Contributor License Agreement](CLA.md) — this lets Sparkle
 offer the commercial license without needing to re-clear rights on
 every pull request. See `CLA.md` for why, and how to sign it (first
