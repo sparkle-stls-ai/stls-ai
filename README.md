@@ -128,7 +128,7 @@ stls-ai/
 | Package | Language | Version | What it provides |
 |---|---|---|---|
 | [`stls-core`](python/stls-core) | Python ≥3.12 | 0.1.17 | Protocol-agnostic crypto, session cache, handshake (incl. optional long-term identity signature + version negotiation, issues #99/#106), anti-replay window (issue #100), key providers, API-key auth. The common foundation. |
-| [`stls-identity`](python/stls-identity) | Python ≥3.12 | 0.1.14 | DID documents, Identity/Operational Verifiable Credentials, delegation, revocation, Trust Anchor Registry, Sentinel verifier, per-agent key rotation. |
+| [`stls-identity`](python/stls-identity) | Python ≥3.12 | 0.1.15 | DID documents, Identity/Operational Verifiable Credentials, delegation, revocation, Trust Anchor Registry, Sentinel verifier, per-agent key rotation. |
 | [`stls-a2a`](python/stls-a2a) | Python ≥3.12 | 0.1.25 | Secure A2A transport, task lifecycle (default atomic idempotency, issue #104), agent cards, agent registry, optional DID/VC identity-presentation hook, optional anti-replay window. Framework adapters (Google ADK, LangChain, LangGraph, Semantic Kernel) are optional extras, not installed by default. |
 | [`stls-mcp`](python/stls-mcp) | Python ≥3.12 | 0.1.16 | Encrypted MCP endpoint (`/mcp-stls`) alongside a 100%-standard MCP endpoint (`/mcp`), built on the official MCP SDK; optional DID/VC identity-presentation hook, optional anti-replay window. |
 | [`stls-core`](node/stls-core) | Node.js ≥20 / TS | 0.1.17 | TypeScript port of `python/stls-core` — bit-compatible wire format, cross-language tested, including the optional long-term identity signature + version negotiation (issues #99/#106) and anti-replay window (issue #100). |
