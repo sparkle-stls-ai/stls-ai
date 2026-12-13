@@ -17,7 +17,7 @@ repositories {
     mavenCentral()
 }
 
-// See samples/server/20_server_springboot/build.gradle.kts: no Arqit
+// See samples/server/22_server_springboot/build.gradle.kts: no Arqit
 // SDK jars on this build script either — java/stls-core's
 // KeyProviderFactory loads them itself, isolated, only when "arqit" is
 // actually requested (ARQIT_SDK_JARS_DIR, see README.md).

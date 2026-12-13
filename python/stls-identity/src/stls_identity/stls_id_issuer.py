@@ -20,8 +20,6 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 
-import base58
-import rfc8785
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 # Real stls-core audit primitives — same AuditEntry/AuthResult schema
@@ -33,11 +31,11 @@ from stls_core.auth import AuditEntry, AuthResult, default_audit_hook
 from stls_core.auth.stls_core_auth_manager import AuditHook
 
 from .stls_id_models import (
-    CredentialProof,
     CredentialStatus,
     CredentialSubject,
     NetworkAuthorityCredential,
 )
+from .stls_id_signing import sign_credential
 from .stls_id_status import StatusListManager
 
 DEFAULT_VALIDITY = dt.timedelta(days=90)  # independent of API key expires_at by design
@@ -140,23 +138,10 @@ class IdentityManager:
 
     def _sign(self, credential: NetworkAuthorityCredential) -> NetworkAuthorityCredential:
         """Detached Ed25519 signature over the JCS-canonicalized (RFC 8785)
-        JSON of the credential, proof field excluded.
-
-        Uses the `rfc8785` package — a real RFC 8785 implementation, not
-        an approximation. A plain `json.dumps(sort_keys=True)` looks
-        equivalent for simple payloads but silently diverges on number
-        formatting and non-ASCII string escaping, which would make a
-        credential signed by one platform fail verification on another
-        during federation, even though both sides "canonicalized" it.
-        JCS is the exact mechanism that must be byte-identical across
-        independently-implemented bridges for that not to happen."""
-        payload = credential.model_dump(mode="json", by_alias=True, exclude_none=True)
-        canonical = rfc8785.dumps(payload)
-        signature = self._signing_key.sign(canonical)
-
-        credential.proof = CredentialProof(
-            created=dt.datetime.now(dt.timezone.utc),
-            verification_method=self._vm_id,
-            proof_value="z" + base58.b58encode(signature).decode("ascii"),
+        JSON of the credential, proof field excluded. See
+        stls_id_signing.sign_credential() for the shared implementation
+        (issue #113) — same one DelegationManager._sign() and the
+        StatusListCredential-signing sample bridges now use."""
+        return sign_credential(
+            credential, signing_key=self._signing_key, verification_method_id=self._vm_id,
         )
-        return credential

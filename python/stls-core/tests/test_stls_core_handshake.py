@@ -130,7 +130,7 @@ def test_H05_session_in_cache(base_provider_session_server):
     req = HandshakeRequest.generate(client_id="test-client")
     resp = run(perform_handshake(req, base_provider_session_server, cache))
 
-    transport = cache.get(resp.session_id)
+    transport = run(cache.get(resp.session_id))
     assert transport is not None
     assert transport.session_id == resp.session_id
 
@@ -220,7 +220,7 @@ def test_H11_transport_encrypt_decrypt(base_provider_session_server):
     req = HandshakeRequest.generate(client_id="test-client")
     resp = run(perform_handshake(req, base_provider_session_server, cache))
 
-    transport = cache.get(resp.session_id)
+    transport = run(cache.get(resp.session_id))
     assert transport is not None
 
     plaintext = b"payload di test post-handshake"

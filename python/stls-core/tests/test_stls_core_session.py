@@ -3,6 +3,11 @@ test_stls_core_session.py
 --------------------------
 Unit test per SessionCache e StlsSession.
 
+Issue #115: put()/get()/remove()/purge_expired() are now `async def`
+(see test_stls_core_session_cache.py's module docstring for the full
+rationale). __len__/__contains__ stay synchronous, concrete convenience
+methods on InMemorySessionCache — unaffected here (S08/S09).
+
 Copertura:
   S01 — put + get recupera il transport
   S02 — get su sessione inesistente restituisce None
@@ -38,10 +43,10 @@ def make_key(sid: str) -> tuple[str, bytes]:
 # S01 — put + get
 # ---------------------------------------------------------------------------
 
-def test_S01_put_and_get(session_cache):
+async def test_S01_put_and_get(session_cache):
     kid, key = make_key("sid-001")
-    session_cache.put("sid-001", kid, key)
-    result = session_cache.get("sid-001")
+    await session_cache.put("sid-001", kid, key)
+    result = await session_cache.get("sid-001")
     assert result is not None
     # get() restituisce uno StlsTransport ricreato dalla session_key
     from stls_core.stls_core_crypto import StlsTransport
@@ -52,91 +57,91 @@ def test_S01_put_and_get(session_cache):
 # S02 — get miss
 # ---------------------------------------------------------------------------
 
-def test_S02_get_missing(session_cache):
-    assert session_cache.get("non-esiste") is None
+async def test_S02_get_missing(session_cache):
+    assert await session_cache.get("non-esiste") is None
 
 
 # ---------------------------------------------------------------------------
 # S03 — LRU eviction
 # ---------------------------------------------------------------------------
 
-def test_S03_lru_eviction():
+async def test_S03_lru_eviction():
     cache = InMemorySessionCache(max_size=3, ttl_seconds=60)
     for sid in ["sid-1", "sid-2", "sid-3"]:
-        cache.put(sid, *make_key(sid))
+        await cache.put(sid, *make_key(sid))
 
     # Accedo sid-1 per renderlo recently used
-    cache.get("sid-1")
+    await cache.get("sid-1")
 
     # Inserisco sid-4: deve espellere sid-2 (LRU)
-    cache.put("sid-4", *make_key("sid-4"))
+    await cache.put("sid-4", *make_key("sid-4"))
 
-    assert cache.get("sid-1") is not None  # recently used → sopravvive
-    assert cache.get("sid-2") is None      # LRU → espulso
-    assert cache.get("sid-3") is not None
-    assert cache.get("sid-4") is not None
+    assert await cache.get("sid-1") is not None  # recently used → sopravvive
+    assert await cache.get("sid-2") is None      # LRU → espulso
+    assert await cache.get("sid-3") is not None
+    assert await cache.get("sid-4") is not None
 
 
 # ---------------------------------------------------------------------------
 # S04 — TTL scaduto
 # ---------------------------------------------------------------------------
 
-def test_S04_ttl_expiry():
+async def test_S04_ttl_expiry():
     cache = InMemorySessionCache(max_size=10, ttl_seconds=1)
-    cache.put("sid-ttl", *make_key("sid-ttl"))
+    await cache.put("sid-ttl", *make_key("sid-ttl"))
 
-    assert cache.get("sid-ttl") is not None
+    assert await cache.get("sid-ttl") is not None
     time.sleep(1.1)
-    assert cache.get("sid-ttl") is None
+    assert await cache.get("sid-ttl") is None
 
 
 # ---------------------------------------------------------------------------
 # S05 — remove
 # ---------------------------------------------------------------------------
 
-def test_S05_remove(session_cache):
-    session_cache.put("sid-rm", *make_key("sid-rm"))
-    assert session_cache.remove("sid-rm") is True
-    assert session_cache.get("sid-rm") is None
+async def test_S05_remove(session_cache):
+    await session_cache.put("sid-rm", *make_key("sid-rm"))
+    assert await session_cache.remove("sid-rm") is True
+    assert await session_cache.get("sid-rm") is None
 
 
 # ---------------------------------------------------------------------------
 # S06 — remove miss
 # ---------------------------------------------------------------------------
 
-def test_S06_remove_missing(session_cache):
-    assert session_cache.remove("non-esiste") is False
+async def test_S06_remove_missing(session_cache):
+    assert await session_cache.remove("non-esiste") is False
 
 
 # ---------------------------------------------------------------------------
 # S07 — purge_expired
 # ---------------------------------------------------------------------------
 
-def test_S07_purge_expired():
+async def test_S07_purge_expired():
     cache = InMemorySessionCache(max_size=10, ttl_seconds=1)
-    cache.put("sid-a", *make_key("sid-a"))
-    cache.put("sid-b", *make_key("sid-b"))
+    await cache.put("sid-a", *make_key("sid-a"))
+    await cache.put("sid-b", *make_key("sid-b"))
     time.sleep(1.1)
-    cache.put("sid-c", *make_key("sid-c"))  # sessione fresca
+    await cache.put("sid-c", *make_key("sid-c"))  # sessione fresca
 
-    removed = cache.purge_expired()
+    removed = await cache.purge_expired()
     assert removed == 2
-    assert cache.get("sid-a") is None
-    assert cache.get("sid-b") is None
-    assert cache.get("sid-c") is not None
+    assert await cache.get("sid-a") is None
+    assert await cache.get("sid-b") is None
+    assert await cache.get("sid-c") is not None
 
 
 # ---------------------------------------------------------------------------
 # S08 — __len__
 # ---------------------------------------------------------------------------
 
-def test_S08_len(session_cache):
+async def test_S08_len(session_cache):
     assert len(session_cache) == 0
-    session_cache.put("sid-1", *make_key("sid-1"))
+    await session_cache.put("sid-1", *make_key("sid-1"))
     assert len(session_cache) == 1
-    session_cache.put("sid-2", *make_key("sid-2"))
+    await session_cache.put("sid-2", *make_key("sid-2"))
     assert len(session_cache) == 2
-    session_cache.remove("sid-1")
+    await session_cache.remove("sid-1")
     assert len(session_cache) == 1
 
 
@@ -144,8 +149,8 @@ def test_S08_len(session_cache):
 # S09 — __contains__
 # ---------------------------------------------------------------------------
 
-def test_S09_contains(session_cache):
-    session_cache.put("sid-x", *make_key("sid-x"))
+async def test_S09_contains(session_cache):
+    await session_cache.put("sid-x", *make_key("sid-x"))
     assert "sid-x" in session_cache
     assert "sid-y" not in session_cache
 
@@ -154,11 +159,11 @@ def test_S09_contains(session_cache):
 # S10 — put aggiorna timestamp (non duplica)
 # ---------------------------------------------------------------------------
 
-def test_S10_put_updates_existing(session_cache):
-    session_cache.put("sid-upd", *make_key("sid-upd"))
-    session_cache.put("sid-upd", *make_key("sid-upd"))  # sovrascrive
+async def test_S10_put_updates_existing(session_cache):
+    await session_cache.put("sid-upd", *make_key("sid-upd"))
+    await session_cache.put("sid-upd", *make_key("sid-upd"))  # sovrascrive
     assert len(session_cache) == 1
-    assert session_cache.get("sid-upd") is not None
+    assert await session_cache.get("sid-upd") is not None
 
 
 # ---------------------------------------------------------------------------

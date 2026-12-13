@@ -18,7 +18,7 @@ import { CredentialVerificationError, Sentinel } from "./verifier.js";
 import { bootstrapSigningKey, makeDidDocumentHolderKeyResolver } from "./did.js";
 import { IdentityKeystoreFactory } from "./keystore.js";
 import { PostgresDIDDocumentStore } from "./postgres-store.js";
-import { fetchRemoteCredentialStatus } from "./status.js";
+import { fetchRemoteCredentialStatus, type StatusListKeyResolver } from "./status.js";
 
 /**
  * Matches the minimal duck type stls-a2a's identity_verifier hook
@@ -183,9 +183,14 @@ export interface RequestPresentationVerifierFromEnvOptions {
  * needs pre-populating by hand.
  *
  * Uses `fetchRemoteCredentialStatus` (a live HTTP fetch per
- * verification, no caching) as the status resolver. A caller wanting a
- * different one should build `RequestPresentationVerifier` directly
- * instead of this convenience wrapper.
+ * verification, no caching) as the status resolver, passing it the
+ * same trusted authority key as `keyResolver` (issue #113): freshness
+ * comes from the StatusListCredential's own signed `validFrom`, not
+ * this process's fetch-time clock, and an unsigned or wrongly-signed
+ * status list is rejected outright rather than silently trusted. A
+ * caller wanting a different one should build
+ * `RequestPresentationVerifier` directly instead of this convenience
+ * wrapper.
  *
  * @throws if `requireEnvVar` is true but `governingAuthorityHostEnvVar`
  *   or `identityPgDsnEnvVar` isn't set.
@@ -226,6 +231,16 @@ export async function requestPresentationVerifierFromEnv(
   const didStore = new PostgresDIDDocumentStore({ dsn: pgDsn });
   const holderKeyResolver = makeDidDocumentHolderKeyResolver(didStore, host);
 
+  // The StatusListCredential is signed by the Governing Authority
+  // itself (see run_identity_bridge.py's _publish_once(), issue
+  // #113) — so the only key this resolver ever needs to recognize is
+  // the same authorityVmId -> authorityPublicKey entry already
+  // trusted above for NetworkAuthorityCredential/OperationalCredential.
+  const statusListKeyResolver: StatusListKeyResolver = async (verificationMethodId) =>
+    trustedKeys.get(verificationMethodId) ?? null;
+  const statusResolver: StatusResolver = (credential) =>
+    fetchRemoteCredentialStatus(credential, { keyResolver: statusListKeyResolver });
+
   const sentinel = new Sentinel({ trustedIssuerKeys: trustedKeys, holderKeyResolver });
-  return new RequestPresentationVerifier(sentinel, fetchRemoteCredentialStatus);
+  return new RequestPresentationVerifier(sentinel, statusResolver);
 }

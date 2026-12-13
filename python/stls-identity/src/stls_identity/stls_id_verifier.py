@@ -27,6 +27,7 @@ from .stls_id_models import (
     VerifiableCredential,
     VerifiablePresentation,
 )
+from .stls_id_signing import verify_credential_signature
 from .stls_id_status import MRI_SECONDS
 from .stls_id_trust_registry_client import TrustAnchorRegistryClient
 
@@ -99,19 +100,13 @@ class Sentinel:
                 f"unknown or untrusted verification method: {proof.verification_method}"
             )
 
-        unsigned = credential.model_copy(update={"proof": None})
-        payload = unsigned.model_dump(mode="json", by_alias=True, exclude_none=True)
-        # Must match issuer.py's _sign() byte-for-byte — same RFC 8785
-        # canonicalization, not a local approximation. Any divergence
-        # here (even a "harmless" whitespace difference) makes every
-        # signature fail to verify.
-        canonical = rfc8785.dumps(payload)
-
-        try:
-            signature = base58.b58decode(proof.proof_value[1:])  # strip 'z' multibase prefix
-            signer.verify(signature, canonical)
-        except InvalidSignature as exc:
-            raise CredentialVerificationError("signature verification failed") from exc
+        # Delegates the actual crypto check to stls_id_signing's shared
+        # primitive (issue #113) — must match sign_credential()'s
+        # canonicalization byte-for-byte. Any divergence here (even a
+        # "harmless" whitespace difference) makes every signature fail
+        # to verify.
+        if not verify_credential_signature(credential, signer):
+            raise CredentialVerificationError("signature verification failed")
 
     def verify_validity_window(self, credential: VerifiableCredential) -> None:
         now = dt.datetime.now(dt.timezone.utc)

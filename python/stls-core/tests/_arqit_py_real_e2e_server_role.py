@@ -130,7 +130,7 @@ def main() -> None:
             continue
 
         if cmd == "echo":
-            transport = session_cache.get(msg["session_id"])
+            transport = asyncio.run(session_cache.get(msg["session_id"]))
             if transport is None:
                 print(json.dumps({"cmd": "echo_response", "error": "session not found"}), flush=True)
                 continue

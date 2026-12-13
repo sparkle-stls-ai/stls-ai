@@ -155,7 +155,7 @@ class StlsMcpMiddleware:
                 status_code=401,
             )
 
-        transport = self._session_cache.get(session_id)
+        transport = await self._session_cache.get(session_id)
         if transport is None:
             raise StlsMcpError(
                 "Unknown or expired STLS session — repeat the handshake.",

@@ -25,7 +25,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * 20_client_springboot — client half of the Spring Boot STLS sample.
+ * 22_client_springboot — client half of the Spring Boot STLS sample.
  * See README.md and samples/client/13_client_core/client.ts for the
  * full rationale (direction labeling, DIDComm-shaped messages). Unlike
  * the server, this is a one-shot command-line Spring Boot app (no
@@ -75,7 +75,7 @@ public class ClientApplication implements ApplicationRunner {
 
     private void runScenario() throws Exception {
         System.out.printf(
-                "=== 20_springboot core-only bidirectional ping/pong (Java/Spring Boot) — provider=%s ===%n",
+                "=== 22_springboot core-only bidirectional ping/pong (Java/Spring Boot) — provider=%s ===%n",
                 PROVIDER_NAME);
 
         StlsClientSession session = establishSession();

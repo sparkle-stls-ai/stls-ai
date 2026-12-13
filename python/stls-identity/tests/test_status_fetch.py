@@ -24,17 +24,21 @@ import json
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from stls_identity import (
     CredentialStatus,
     CredentialSubject,
     NetworkAuthorityCredential,
+    StatusListCredential,
     fetch_remote_credential_status,
     fetch_status_bit,
+    sign_credential,
 )
 from stls_identity.stls_id_status import MAX_STATUS_LIST_RESPONSE_BYTES, _resolve_safe_address
 
 _SAFE_URL = "https://example.com/status-list"  # DNS only — body is mocked below
+_VM_ID = "did:web:ga.example#key-1"
 
 
 def _bitstring_with_bit_set(index: int, total_bytes: int = 4) -> bytes:
@@ -61,6 +65,25 @@ def _oversized_transport() -> httpx.MockTransport:
         return httpx.Response(200, content=b"x" * (MAX_STATUS_LIST_RESPONSE_BYTES + 1))
 
     return httpx.MockTransport(handler)
+
+
+def _signed_status_list_transport(
+    *, signing_key: Ed25519PrivateKey, index: int, valid_from: dt.datetime | None = None,
+) -> httpx.MockTransport:
+    """Builds a real, signed StatusListCredential (same shape a sample
+    bridge now publishes, issue #113) and serves it as the fetch
+    response, so fetch_status_bit()'s/fetch_remote_credential_status()'s
+    key_resolver path is exercised against the real wire shape rather
+    than a hand-built dict."""
+    credential = StatusListCredential(
+        id=_SAFE_URL,
+        issuer="did:web:ga.example",
+        valid_from=valid_from or dt.datetime.now(dt.timezone.utc),
+        encoded_list=_encode(_bitstring_with_bit_set(index=index)),
+    )
+    signed = sign_credential(credential, signing_key=signing_key, verification_method_id=_VM_ID)
+    body = signed.model_dump(mode="json", by_alias=True, exclude_none=True)
+    return _json_transport(body)
 
 
 async def test_fetch_status_bit_true_when_bit_set():
@@ -175,4 +198,158 @@ async def test_fetch_remote_credential_status_reads_url_and_index_from_credentia
 
     assert seen == {"url": _SAFE_URL, "index": 3}
     assert is_revoked is True
+    assert (dt.datetime.now(dt.timezone.utc) - fetch_time).total_seconds() < 5
+
+
+# ---------------------------------------------------------------------------
+# key_resolver — authenticated fetch (issue #113)
+# ---------------------------------------------------------------------------
+
+async def test_fetch_status_bit_with_key_resolver_accepts_genuine_signature():
+    key = Ed25519PrivateKey.generate()
+    transport = _signed_status_list_transport(signing_key=key, index=10)
+
+    async def resolver(vm_id):
+        assert vm_id == _VM_ID
+        return key.public_key()
+
+    assert await fetch_status_bit(_SAFE_URL, 10, transport=transport, key_resolver=resolver) is True
+    assert await fetch_status_bit(_SAFE_URL, 11, transport=transport, key_resolver=resolver) is False
+
+
+async def test_fetch_status_bit_with_key_resolver_rejects_unsigned_document():
+    """A key_resolver means the caller explicitly wants an authenticated
+    fetch — an unsigned document must be refused, not silently trusted
+    as it would be without key_resolver (the pre-#113, still-default
+    behavior)."""
+    transport = _json_transport({
+        "id": _SAFE_URL, "issuer": "did:web:ga.example",
+        "validFrom": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "encodedList": _encode(_bitstring_with_bit_set(index=0)),
+    })
+
+    async def resolver(vm_id):
+        return Ed25519PrivateKey.generate().public_key()
+
+    with pytest.raises(ValueError, match="unsigned"):
+        await fetch_status_bit(_SAFE_URL, 0, transport=transport, key_resolver=resolver)
+
+
+async def test_fetch_status_bit_with_key_resolver_rejects_unknown_signer():
+    key = Ed25519PrivateKey.generate()
+    transport = _signed_status_list_transport(signing_key=key, index=0)
+
+    async def resolver(vm_id):
+        return None  # unknown/untrusted verification method
+
+    with pytest.raises(ValueError, match="unknown or untrusted"):
+        await fetch_status_bit(_SAFE_URL, 0, transport=transport, key_resolver=resolver)
+
+
+async def test_fetch_status_bit_with_key_resolver_rejects_wrong_key():
+    """The resolver returns A key (not None) but the WRONG one for this
+    signature — must fail verification, not merely "unknown signer"."""
+    signing_key = Ed25519PrivateKey.generate()
+    different_key = Ed25519PrivateKey.generate()
+    transport = _signed_status_list_transport(signing_key=signing_key, index=0)
+
+    async def resolver(vm_id):
+        return different_key.public_key()
+
+    with pytest.raises(ValueError, match="signature verification failed"):
+        await fetch_status_bit(_SAFE_URL, 0, transport=transport, key_resolver=resolver)
+
+
+async def test_fetch_status_bit_with_key_resolver_rejects_tampered_bits():
+    """A genuine signature, but `encodedList` itself swapped out after
+    signing (simulating a compromised/malicious status-list host
+    serving different bits under an old, still-valid-looking proof) —
+    must fail verification, not just silently read the tampered bits."""
+    key = Ed25519PrivateKey.generate()
+    credential = StatusListCredential(
+        id=_SAFE_URL, issuer="did:web:ga.example",
+        valid_from=dt.datetime.now(dt.timezone.utc),
+        encoded_list=_encode(_bitstring_with_bit_set(index=0)),
+    )
+    signed = sign_credential(credential, signing_key=key, verification_method_id=_VM_ID)
+    body = signed.model_dump(mode="json", by_alias=True, exclude_none=True)
+    body["encodedList"] = _encode(_bitstring_with_bit_set(index=5))  # tampered, same proof
+    transport = _json_transport(body)
+
+    async def resolver(vm_id):
+        return key.public_key()
+
+    with pytest.raises(ValueError, match="signature verification failed"):
+        await fetch_status_bit(_SAFE_URL, 0, transport=transport, key_resolver=resolver)
+
+
+async def test_fetch_status_bit_without_key_resolver_ignores_signature_entirely():
+    """Default (key_resolver=None) behavior is untouched by issue #113
+    — an unsigned OR wrongly-signed document is still accepted exactly
+    as before, since no caller asked for authentication."""
+    transport = _json_transport({"encodedList": _encode(_bitstring_with_bit_set(index=7))})
+    assert await fetch_status_bit(_SAFE_URL, 7, transport=transport) is True
+
+
+async def test_fetch_remote_credential_status_uses_issuer_valid_from_when_verified(monkeypatch):
+    """The actual freshness fix (issue #113): with a key_resolver, the
+    returned "fetch time" is the credential's own authenticated
+    valid_from, not our wall-clock fetch time — so a replayed old
+    document (old valid_from) reads as stale to verify_not_revoked()'s
+    MRI check regardless of when it was (re)served to us."""
+    key = Ed25519PrivateKey.generate()
+    old_valid_from = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)
+    credential_doc = StatusListCredential(
+        id=_SAFE_URL, issuer="did:web:ga.example",
+        valid_from=old_valid_from,
+        encoded_list=_encode(_bitstring_with_bit_set(index=3)),
+    )
+    signed = sign_credential(credential_doc, signing_key=key, verification_method_id=_VM_ID)
+    body = signed.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+    import stls_identity.stls_id_status as status_module
+
+    async def _fake_payload(url, *, transport=None):
+        return body
+
+    monkeypatch.setattr(status_module, "_fetch_status_list_payload", _fake_payload)
+
+    async def resolver(vm_id):
+        return key.public_key()
+
+    credential = NetworkAuthorityCredential(
+        id="urn:uuid:1", issuer="did:web:ga.example", valid_from=dt.datetime.now(dt.timezone.utc),
+        credential_subject=CredentialSubject(id="did:web:agent", client_id="c1"),
+        credential_status=CredentialStatus(
+            id=f"{_SAFE_URL}#3", status_list_index=3, status_list_credential=_SAFE_URL,
+        ),
+    )
+
+    fetch_time, is_revoked = await fetch_remote_credential_status(credential, key_resolver=resolver)
+
+    assert fetch_time == old_valid_from
+    assert is_revoked is True
+
+
+async def test_fetch_remote_credential_status_without_key_resolver_uses_now():
+    """Unchanged default: without a key_resolver, freshness is still our
+    own fetch wall-clock time — exactly the pre-#113 behavior, proven
+    directly rather than just asserted by the absence of a regression
+    elsewhere."""
+    async def _fake_fetch_status_bit(url, index, **_kwargs):
+        return False
+
+    import stls_identity.stls_id_status as status_module
+
+    import unittest.mock
+    with unittest.mock.patch.object(status_module, "fetch_status_bit", _fake_fetch_status_bit):
+        credential = NetworkAuthorityCredential(
+            id="urn:uuid:1", issuer="did:web:ga.example", valid_from=dt.datetime.now(dt.timezone.utc),
+            credential_subject=CredentialSubject(id="did:web:agent", client_id="c1"),
+            credential_status=CredentialStatus(
+                id=f"{_SAFE_URL}#0", status_list_index=0, status_list_credential=_SAFE_URL,
+            ),
+        )
+        fetch_time, _ = await fetch_remote_credential_status(credential)
+
     assert (dt.datetime.now(dt.timezone.utc) - fetch_time).total_seconds() < 5

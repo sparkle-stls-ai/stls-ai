@@ -47,7 +47,7 @@ _KEY_SESSION_PROVIDER: KeySessionProvider = KeySessionProviderFactory().get_sess
 )
 
 
-def _build_middleware(anti_replay=None) -> SecureA2AHTTPMiddleware:
+async def _build_middleware(anti_replay=None) -> SecureA2AHTTPMiddleware:
     calculator = MockAgent(name="calculator", system_instruction="Performs calculations")
 
     async def calculator_handler(request):
@@ -59,7 +59,7 @@ def _build_middleware(anti_replay=None) -> SecureA2AHTTPMiddleware:
     middleware = SecureA2AHTTPMiddleware(
         _KEY_SESSION_PROVIDER, adapter, anti_replay=anti_replay,
     )
-    middleware.sessions.put(SID1, KID1, KEY1)
+    await middleware.sessions.put(SID1, KID1, KEY1)
     return middleware
 
 
@@ -71,7 +71,7 @@ def _encrypt_ping(transport: SecureA2ATransport) -> dict:
 
 
 async def test_B01_no_anti_replay_configured_allows_resend():
-    middleware = _build_middleware(anti_replay=None)
+    middleware = await _build_middleware(anti_replay=None)
     transport = SecureA2ATransport(session_key=KEY1, session_id=SID1)
     envelope = _encrypt_ping(transport)
 
@@ -81,7 +81,7 @@ async def test_B01_no_anti_replay_configured_allows_resend():
 
 
 async def test_B02_exact_replay_rejected_on_second_delivery():
-    middleware = _build_middleware(anti_replay=InMemoryAntiReplayWindow())
+    middleware = await _build_middleware(anti_replay=InMemoryAntiReplayWindow())
     transport = SecureA2ATransport(session_key=KEY1, session_id=SID1)
     envelope = _encrypt_ping(transport)
 
@@ -92,7 +92,7 @@ async def test_B02_exact_replay_rejected_on_second_delivery():
 
 
 async def test_B03_two_fresh_encryptions_both_succeed():
-    middleware = _build_middleware(anti_replay=InMemoryAntiReplayWindow())
+    middleware = await _build_middleware(anti_replay=InMemoryAntiReplayWindow())
     transport = SecureA2ATransport(session_key=KEY1, session_id=SID1)
     envelope_1 = _encrypt_ping(transport)
     envelope_2 = _encrypt_ping(transport)
@@ -104,7 +104,7 @@ async def test_B03_two_fresh_encryptions_both_succeed():
 
 
 async def test_B04_stream_replay_yields_sse_error():
-    middleware = _build_middleware(anti_replay=InMemoryAntiReplayWindow())
+    middleware = await _build_middleware(anti_replay=InMemoryAntiReplayWindow())
     transport = SecureA2ATransport(session_key=KEY1, session_id=SID1)
     envelope = _encrypt_ping(transport)
 

@@ -57,6 +57,7 @@ from .stls_id_credential_cache import (
     RedisIdentityCredentialCache,
     RedisOperationalCredentialCache,
 )
+from .stls_id_signing import sign_credential, sign_credential_payload, verify_credential_signature
 from .stls_id_status import (
     MRI_SECONDS,
     StatusListManager,
@@ -147,6 +148,10 @@ __all__ = [
     "OperationalCredentialCacheFactory",
     "InMemoryOperationalCredentialCache",
     "RedisOperationalCredentialCache",
+    # signing
+    "sign_credential",
+    "sign_credential_payload",
+    "verify_credential_signature",
     # status
     "MRI_SECONDS",
     "StatusListManager",

@@ -7,6 +7,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.25] — 2026-12-13
+
+### Fixed
+- `SecureA2AHTTPMiddleware.get_transport()` is now `async def` (issue
+  #115, `stls-core` 0.1.17) — it awaits `SessionCacheBase.get()`/
+  `put()`, no longer synchronous. Its two call sites
+  (`process_secure_request()`, `process_secure_stream()`) were already
+  inside `async def` functions, so this is contained — no further
+  signature changes propagate. Requires `stls_core>=0.1.17`.
+
+---
+
 ## [0.1.24] — 2026-12-12
 
 ### Added

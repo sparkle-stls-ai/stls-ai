@@ -7,6 +7,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.16] — 2026-12-13
+
+Version-only bump, no `.ts` source changes — kept aligned with
+[`python/stls-mcp` 0.1.16](../../python/stls-mcp/CHANGELOG.md)
+(issue #115), which fixed `RedisSessionCache`'s synchronous-`redis-py`
+blocking bug on the Python side only. `node/stls-mcp`'s session
+handling has always been `async`-native — Node never had this bug
+class to begin with.
+
+---
+
 ## [0.1.15] — 2026-12-12
 
 1:1 port of [`python/stls-mcp` 0.1.15](../../python/stls-mcp/CHANGELOG.md) (issues #99, #106, #100).

@@ -9,6 +9,19 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.17] — 2026-12-13
+
+Version-only bump, no `.ts` source changes — kept aligned with
+[`python/stls-core` 0.1.17](../../python/stls-core/CHANGELOG.md)
+(issue #115), which fixed `RedisSessionCache`'s synchronous-`redis-py`
+blocking bug on the Python side only. `node/stls-core`'s own
+`session.ts`/`session-redis.ts` have always been `async`-native
+(`size()`/`has()`, never `__len__`/`__contains__`) — Node never had
+this bug class to begin with; Python's fix now matches the naming this
+package already used.
+
+---
+
 ## [0.1.16] — 2026-12-12
 
 1:1 port of [`python/stls-core` 0.1.16](../../python/stls-core/CHANGELOG.md) (issues #99, #106, #100).

@@ -172,7 +172,7 @@ async def test_off_by_default():
 @pytest.mark.asyncio
 async def test_challenge_required():
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
+    await cache.put(SID1, KID1, KEY1)
     middleware = StlsMcpMiddleware(_echo_plain_app, cache)
     verifier = FakeIdentityVerifier(ok=True)
     app = wrap_with_auth(middleware, identity_verifier=verifier)
@@ -195,7 +195,7 @@ async def test_challenge_required():
 @pytest.mark.asyncio
 async def test_accepted_presentation_passes_identity_check():
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
+    await cache.put(SID1, KID1, KEY1)
     middleware = StlsMcpMiddleware(_echo_plain_app, cache)
     verifier = FakeIdentityVerifier(ok=True)
     app = wrap_with_auth(middleware, identity_verifier=verifier)
@@ -230,7 +230,7 @@ async def test_accepted_presentation_passes_identity_check():
 @pytest.mark.asyncio
 async def test_rejected_presentation_is_denied():
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
+    await cache.put(SID1, KID1, KEY1)
     middleware = StlsMcpMiddleware(_echo_plain_app, cache)
     verifier = FakeIdentityVerifier(ok=False)
     app = wrap_with_auth(middleware, identity_verifier=verifier)
@@ -266,7 +266,7 @@ async def test_identity_verifier_alone_engages_the_gate():
     could never fire. Confirmed here by observing a challenge actually
     gets issued with identity_verifier as the ONLY configured check."""
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
+    await cache.put(SID1, KID1, KEY1)
     middleware = StlsMcpMiddleware(_echo_plain_app, cache)
     verifier = FakeIdentityVerifier(ok=True)
     app = wrap_with_auth(middleware, auth=None, api_key_manager=None, identity_verifier=verifier)
@@ -314,7 +314,7 @@ def _request(payload: dict) -> httpx.Request:
 @pytest.mark.asyncio
 async def test_client_retries_once_on_identity_challenge():
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
+    await cache.put(SID1, KID1, KEY1)
     middleware = StlsMcpMiddleware(_echo_plain_app, cache)
     verifier = FakeIdentityVerifier(ok=True)
     app = wrap_with_auth(middleware, identity_verifier=verifier)
@@ -348,7 +348,7 @@ async def test_client_no_handler_configured_gives_up_like_before():
     the 401 just propagates — same posture as rehandshake=None in
     test_stls_mcp_transport_retry.py's C05."""
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
+    await cache.put(SID1, KID1, KEY1)
     middleware = StlsMcpMiddleware(_echo_plain_app, cache)
     verifier = FakeIdentityVerifier(ok=True)
     app = wrap_with_auth(middleware, identity_verifier=verifier)
@@ -411,7 +411,7 @@ async def test_client_retries_identity_challenge_again_after_session_expiry():
         nonlocal rehandshake_calls
         rehandshake_calls += 1
         new_transport = StlsTransport(session_key=KEY2, session_id=SID2)
-        cache.put(SID2, KID2, KEY2)  # what a real handshake does server-side
+        await cache.put(SID2, KID2, KEY2)  # what a real handshake does server-side
         return SID2, new_transport
 
     seen_challenges: list[str] = []
@@ -451,7 +451,7 @@ async def test_concurrent_requests_cannot_both_consume_the_same_challenge():
     denied with a freshly minted challenge instead, never even
     reaching verify_request()."""
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
+    await cache.put(SID1, KID1, KEY1)
     middleware = StlsMcpMiddleware(_echo_plain_app, cache)
     verifier = SlowIdentityVerifier(delay=0.05)
     app = wrap_with_auth(middleware, identity_verifier=verifier)

@@ -1,4 +1,4 @@
-# 20_server_springboot — real Spring Boot webservice using java/stls-core
+# 22_server_springboot — real Spring Boot webservice using java/stls-core
 
 Server half of a 2-peer-node sample, same shape as
 [`samples/server/13_server_core`](../13_server_core/README.md) (core-only,
@@ -49,7 +49,7 @@ below builds directly from that project's source — no `publishToMavenLocal`
 step, the same spirit as the Node samples' `"stls-core": "file:../../../node/stls-core"`.
 
 ```bash
-cd samples/server/20_server_springboot
+cd samples/server/22_server_springboot
 ./gradlew build -x test
 ```
 
@@ -60,7 +60,7 @@ Gradle 8.x already.)
 ## Running
 
 ```bash
-cd samples/server/20_server_springboot
+cd samples/server/22_server_springboot
 KEY_PROVIDER_NAME=base PORT=8301 ./gradlew bootRun
 ```
 
@@ -72,7 +72,7 @@ README "Arqit SDK setup").
 For `KEY_PROVIDER_NAME=arqit`, point at a provisioned device config
 **and** at the directory holding the proprietary SDK jars:
 ```bash
-cd samples/server/20_server_springboot
+cd samples/server/22_server_springboot
 KEY_PROVIDER_NAME=arqit PORT=8301 \
 ARQIT_SDK_JARS_DIR=/path/to/java/stls-core/arqit_sdk \
 ARQIT_SERVER_CONFIG=/path/to/java/stls-core/arqit_sdk/test-devices/server_config.json \
@@ -135,7 +135,7 @@ classpath.
 
 Real round trips end to end for all three providers, run against this
 exact Spring Boot server and the matching
-[`20_client_springboot`](../../client/20_client_springboot/README.md).
+[`22_client_springboot`](../../client/22_client_springboot/README.md).
 
 | Provider | Handshake | Result | Last verified |
 |---|---|---|---|
@@ -144,7 +144,7 @@ exact Spring Boot server and the matching
 | `arqit` | no HTTP handshake payload travels the key — resolved via the real Arqit device in-process; still a real HTTP `/stls/handshake` proof exchange and `/ping` round trip | PASS (against the real cloud, via `ArqitIsolatedClassLoader`) | 2026-12-12 |
 
 ```
-=== 20_springboot core-only bidirectional ping/pong (Java/Spring Boot) — provider=arqit ===
+=== 22_springboot core-only bidirectional ping/pong (Java/Spring Boot) — provider=arqit ===
   session established: session_id=ab93eafe-ede4-4463-9cde-1cfd6edf63f7
   sending (c2s): {text=hello from client-springboot (provider=arqit)}
   received (s2c): {text=HELLO FROM CLIENT-SPRINGBOOT (PROVIDER=ARQIT) — ACK FROM SERVER-SPRINGBOOT}

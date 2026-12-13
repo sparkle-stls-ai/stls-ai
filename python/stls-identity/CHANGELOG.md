@@ -2,6 +2,49 @@
 
 All relevant changes to this package, in reverse chronological order.
 
+## [0.1.14] — 2026-12-13
+
+Issue #113 (security): closes the part deferred from #101/0.1.13 —
+authenticated status-list freshness. Companion fix in
+`node/stls-identity` 0.1.14.
+
+### Fixed
+
+- **A published `StatusListCredential` was never signed, and
+  "freshness" meant this process's own fetch-time clock, not anything
+  the issuer attested to.** A compromised or spoofed status-list host
+  could serve a stale or doctored bitstring and have it trusted at
+  face value — the revocation check this entire mechanism exists for
+  could be silently defeated. `fetch_status_bit()` and
+  `fetch_remote_credential_status()` gain an opt-in `key_resolver`
+  parameter (`Callable[[str], Awaitable[Ed25519PublicKey | None]]`):
+  when given, the status list is fetched AS a `StatusListCredential`,
+  its signature verified before any bit is trusted, and the returned
+  freshness timestamp is the credential's own signed `valid_from`
+  instead of `datetime.now()`. An unsigned, unknown-signer, wrong-key,
+  or tampered-after-signing document is rejected outright. Omitting
+  `key_resolver` (the default) keeps the exact pre-#113 behavior, so
+  no existing caller breaks.
+- **`request_presentation_verifier_from_env()`** now passes a
+  `key_resolver` wired to the same trusted Governing Authority key
+  already used for `NetworkAuthorityCredential`/`OperationalCredential`
+  verification — every caller of this convenience wrapper gets the
+  authenticated status-list path by default, no extra configuration.
+- **New `stls_id_signing` module**: extracted the RFC 8785 (JCS)
+  canonicalize + Ed25519 sign/verify + base58btc-encode primitive,
+  previously duplicated almost verbatim in `IdentityManager._sign()`
+  and `DelegationManager._sign()`, into one shared
+  `sign_credential()`/`sign_credential_payload()`/
+  `verify_credential_signature()` implementation — now also the one
+  `StatusListCredential` signing uses, mirroring `node/stls-identity`'s
+  existing `signing.ts`. Both call sites delegate to it unchanged in
+  behavior.
+- **Sample bridges** (`samples/server/sofia-admin/server/identity_bridge/`
+  and its `operator-b` twin) now sign every `StatusListCredential` they
+  publish with the Governing Authority's own key, instead of
+  discarding it after bootstrap — the real-world producer side of this
+  fix.
+
 ## [0.1.13] — 2026-12-12
 
 Issue #101 (security), parts 1 and 2 (part 3, authenticated status-list

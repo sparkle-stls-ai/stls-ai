@@ -48,6 +48,7 @@ import os
 
 import httpx
 import redis.asyncio as redis_asyncio
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from stls_identity import (
     CredentialVerificationError,
@@ -1138,10 +1139,19 @@ async def validate_external_identity_credential(credential: dict) -> dict:
         logger.error("validate_external_identity_credential: registry refresh failed: %s", e)
         return {"error": f"could not read the trust anchor registry: {e}"}
 
+    # key_resolver (issue #113): the external platform's status list is
+    # signed with the same Authority key that issued `parsed` itself —
+    # already resolved into trusted_keys two lines up — so an
+    # unsigned or wrongly-signed status list (a compromised or
+    # spoofed external bridge) is rejected instead of trusted blindly.
+    async def _key_resolver(verification_method_id: str) -> Ed25519PublicKey | None:
+        return trusted_keys.get(verification_method_id)
+
     status_list_url = parsed.credential_status.status_list_credential
     try:
         is_revoked = await fetch_status_bit(
-            status_list_url, parsed.credential_status.status_list_index
+            status_list_url, parsed.credential_status.status_list_index,
+            key_resolver=_key_resolver,
         )
     except Exception as e:
         logger.error("validate_external_identity_credential: status list check failed: %s", e)
@@ -1295,15 +1305,25 @@ async def validate_external_operational_credential(
     trusted_keys[grantor_vm_id] = grantor_pub  # the Grantor's key, never in the registry
     external_sentinel = Sentinel(trusted_issuer_keys=trusted_keys)
 
+    # key_resolver (issue #113): both status lists are published by the
+    # SAME external platform's Authority bridge (the Grantor's own key
+    # only ever signs its identity credential, never a status list) —
+    # trusted_keys already has that Authority's vm_id from the
+    # registry refresh above, so this just reuses it.
+    async def _key_resolver(verification_method_id: str) -> Ed25519PublicKey | None:
+        return trusted_keys.get(verification_method_id)
+
     now = dt.datetime.now(dt.timezone.utc)
     try:
         grantor_revoked = await fetch_status_bit(
             grantor_id_cred.credential_status.status_list_credential,
             grantor_id_cred.credential_status.status_list_index,
+            key_resolver=_key_resolver,
         )
         op_revoked = await fetch_status_bit(
             op.credential_status.status_list_credential,
             op.credential_status.status_list_index,
+            key_resolver=_key_resolver,
         )
     except Exception as e:
         return {"valid": False, "reason": f"could not verify revocation: {e}"}
