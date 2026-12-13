@@ -11,7 +11,8 @@ of which this package is the TypeScript port.
 
 ## [0.1.17] — 2026-12-13
 
-Version-only bump, no `.ts` source changes — kept aligned with
+Version-only bump, no `.ts` source changes from the async-blocking fix
+itself — kept aligned with
 [`python/stls-core` 0.1.17](../../python/stls-core/CHANGELOG.md)
 (issue #115), which fixed `RedisSessionCache`'s synchronous-`redis-py`
 blocking bug on the Python side only. `node/stls-core`'s own
@@ -19,6 +20,19 @@ blocking bug on the Python side only. `node/stls-core`'s own
 (`size()`/`has()`, never `__len__`/`__contains__`) — Node never had
 this bug class to begin with; Python's fix now matches the naming this
 package already used.
+
+### Fixed
+- **`SessionCache.has()` could say `true` for a session `get()` would
+  already refuse to return** (found by external review, before this
+  release ever went out — a different, real bug from the
+  async-blocking one above, present since this method was first
+  written): `InMemorySessionCache.has()` checked only `Map.has()`;
+  `RedisSessionCache.has()` checked only `EXISTS` — neither applied
+  the TTL/max-age expiry rules `get()` does. Both now replicate
+  `get()`'s own expiry checks, non-mutating (no eviction, no TTL
+  renewal) — pure reads, as a diagnostics-only method should be. No
+  production call site is affected. Regression tests added for both
+  backends (M17/R22, `tests/session.smoke.ts`).
 
 ---
 

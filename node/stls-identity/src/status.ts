@@ -403,11 +403,14 @@ async function fetchVerifiedStatusListCredential(
  * `transport` param on the Python side) — production code must never
  * pass it.
  *
- * `keyResolver` (issue #113, opt-in): when given, the document is
- * fetched AS a StatusListCredential and its signature is verified
- * before the bit is read — an unsigned or wrongly-signed document is
- * rejected outright instead of being trusted blindly. Omit it (the
- * default) to keep the original unauthenticated behavior.
+ * `keyResolver` (issue #113): omitting it (undefined, the default) is
+ * the LEGACY, UNAUTHENTICATED path — kept only so no existing caller
+ * breaks, NOT a recommended way to call this; every call on this path
+ * logs a console.warn (not silent — external review finding,
+ * 2026-12). Pass it to have the document fetched AS a
+ * StatusListCredential and its signature verified before the bit is
+ * read — an unsigned or wrongly-signed document is then rejected
+ * outright instead of being trusted blindly.
  */
 export async function fetchStatusBit(
   statusListUrl: string,
@@ -419,6 +422,11 @@ export async function fetchStatusBit(
     const credential = await fetchVerifiedStatusListCredential(statusListUrl, options.keyResolver, requestFn);
     return statusBitFromEncodedList(credential.encodedList, index, statusListUrl);
   }
+  console.warn(
+    `fetchStatusBit(${statusListUrl}): no keyResolver given — reading this status list ` +
+      "UNAUTHENTICATED (legacy pre-#113 behavior). A compromised or spoofed status-list host " +
+      "could serve an arbitrary answer undetected. Pass keyResolver to verify its signature instead.",
+  );
   const payload = await fetchStatusListPayload(statusListUrl, requestFn);
   const encodedList = (payload as { encodedList?: string }).encodedList ?? "";
   return statusBitFromEncodedList(encodedList, index, statusListUrl);
@@ -431,12 +439,13 @@ export async function fetchStatusBit(
  * for any credential whose issuer publishes a StatusListCredential in
  * this shape, not just this deployment's own.
  *
- * `keyResolver` (issue #113, opt-in): when given, freshness
- * (`fetchTime`) comes from the status list's own signed `validFrom`
- * instead of this process's fetch-time clock, and signature
- * verification happens before the bit is trusted — see
- * fetchVerifiedStatusListCredential(). Omitting it keeps the default,
- * unauthenticated, now()-based behavior.
+ * `keyResolver` (issue #113): omitting it is the LEGACY,
+ * UNAUTHENTICATED path (see fetchStatusBit()'s own doc comment; this
+ * branch delegates to it, so the same console.warn fires) — freshness
+ * (`fetchTime`) is then just this process's fetch-time clock. Pass it
+ * to have freshness come from the status list's own signed
+ * `validFrom` instead, with signature verification before the bit is
+ * trusted — see fetchVerifiedStatusListCredential().
  */
 export async function fetchRemoteCredentialStatus(
   credential: VerifiableCredential,

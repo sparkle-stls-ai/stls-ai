@@ -319,6 +319,25 @@ class TestInMemorySessionCache:
         # ~1.2s since creation, despite the frequent access
         assert await cache.get(SID1) is None
 
+    async def test_m17_has_agrees_with_get_after_max_age_expiry(self):
+        """M17 — has() must not say True for a session max-age has
+        expired, even when has() itself is the FIRST call to see it
+        (external review finding, 2026-12): before this fix, has()
+        only checked dict membership, never TTL/max-age."""
+        cache = InMemorySessionCache(max_size=10, ttl_seconds=60, max_age_seconds=1)
+        await cache.put(SID1, KID1, KEY1)
+        time.sleep(1.1)
+        assert not await cache.has(SID1)
+        assert await cache.get(SID1) is None  # get() must agree
+
+    async def test_m18_has_agrees_with_get_after_ttl_expiry(self):
+        """M18 — same as M17, for the idle TTL instead of max-age."""
+        cache = InMemorySessionCache(max_size=10, ttl_seconds=1, max_age_seconds=0)
+        await cache.put(SID1, KID1, KEY1)
+        time.sleep(1.1)
+        assert not await cache.has(SID1)
+        assert await cache.get(SID1) is None
+
 
 # ---------------------------------------------------------------------------
 # R — RedisSessionCache  (fakeredis ASYNC)
@@ -514,6 +533,21 @@ class TestRedisSessionCache:
             time.sleep(0.4)
             await cache.get(SID1)
         assert await cache.get(SID1) is None
+
+    async def test_r22_has_agrees_with_get_after_max_age_expiry(self, rserver):
+        """R22 — has() must not say True for a session max-age has
+        expired, even called BEFORE any get() (external review
+        finding, 2026-12): EXISTS alone doesn't know about max_age —
+        only get()'s own application-level check does. Confirms the
+        key is genuinely still present in Redis (Redis's own TTL
+        hasn't fired) before asserting has() still correctly says
+        False, so this is a real regression test, not a tautology."""
+        cache = make_redis_cache(rserver, ttl_seconds=300, max_age_seconds=1)
+        await cache.put(SID1, KID1, KEY1)
+        time.sleep(1.1)
+        assert await cache._r.exists(cache._key(SID1))
+        assert not await cache.has(SID1)
+        assert await cache.get(SID1) is None  # get() must agree
 
     async def test_r18_max_age_no_cross_instance_coordination_needed(self, rserver):
         """

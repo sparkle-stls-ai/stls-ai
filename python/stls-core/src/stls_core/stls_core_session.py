@@ -215,7 +215,10 @@ class SessionCacheBase(ABC):
 
     @abstractmethod
     async def has(self, session_id: str) -> bool:
-        """Whether session_id is currently tracked (not expired)."""
+        """Whether session_id is currently tracked (not expired) — must
+        agree with get(): never True for a session_id get() would
+        refuse to return. Unlike get(), never mutates or refreshes
+        anything — diagnostics only."""
 
 
 # ---------------------------------------------------------------------------
@@ -342,7 +345,21 @@ class InMemorySessionCache(SessionCacheBase):
         return len(self._store)
 
     async def has(self, session_id: str) -> bool:
-        return session_id in self._store
+        """Non-mutating: unlike get(), never evicts or refreshes the
+        entry — just answers the question. Must still apply the same
+        TTL/max-age expiry rules get() does, or it would say True for
+        a session get() would already refuse to return (external
+        review finding, 2026-12)."""
+        entry = self._store.get(session_id)
+        if entry is None:
+            return False
+        _, __, last_access, created_at = entry
+        now = time.monotonic()
+        if now - last_access > self._ttl:
+            return False
+        if self._max_age > 0 and now - created_at > self._max_age:
+            return False
+        return True
 
     def __len__(self) -> int:
         """Concrete, synchronous convenience — not part of
@@ -522,7 +539,28 @@ class RedisSessionCache(SessionCacheBase):
         return len(await self._r.keys(f"{self._prefix}:*"))
 
     async def has(self, session_id: str) -> bool:
-        return bool(await self._r.exists(self._key(session_id)))
+        """Non-mutating: unlike get() (GETEX), never renews the TTL —
+        just answers the question, via a plain GET. EXISTS alone isn't
+        enough: Redis's own TTL evicts a session past its idle window,
+        but max_age is an application-level check get() applies on
+        read, which EXISTS knows nothing about — so EXISTS could say
+        True for a session get() would already refuse to return
+        (external review finding, 2026-12). A malformed/undecryptable
+        entry is treated as absent, same as get() does."""
+        raw = await self._r.get(self._key(session_id))
+        if raw is None:
+            return False
+        if self._max_age <= 0:
+            return True
+        try:
+            payload = self._cipher.open(base64.b64decode(raw)) if self._cipher is not None else raw.encode("utf-8")
+            data = json.loads(payload)
+        except Exception:
+            return False
+        created_at = data.get("created_at")
+        if created_at is None:
+            return True
+        return (time.time() - created_at) <= self._max_age
 
     def __repr__(self) -> str:
         return (

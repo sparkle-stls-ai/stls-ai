@@ -248,8 +248,36 @@ public final class RedisSessionCache implements SessionCache, AutoCloseable {
         return async.keys(prefix + ":*").toCompletableFuture().thenApply(List::size);
     }
 
+    /**
+     * Non-mutating: unlike {@link #get} (GETEX), never renews the TTL —
+     * just answers the question, via a plain GET. EXISTS alone isn't
+     * enough: Redis's own TTL evicts a session past its idle window,
+     * but max-age is an application-level check {@code get()} applies
+     * on read, which EXISTS knows nothing about — so EXISTS could say
+     * {@code true} for a session get() would already refuse to return
+     * (external review finding, 2026-12). A malformed/undecryptable
+     * entry is treated as absent, same as {@code get()} does.
+     */
     @Override
     public CompletableFuture<Boolean> has(String sessionId) {
-        return async.exists(key(sessionId)).toCompletableFuture().thenApply(exists -> exists > 0);
+        return async.get(key(sessionId)).toCompletableFuture().thenApply(raw -> {
+            if (raw == null) {
+                return false;
+            }
+            if (maxAgeSeconds <= 0) {
+                return true;
+            }
+            RedisSessionPayload data;
+            try {
+                byte[] plaintext = cipher != null
+                        ? cipher.open(Base64.getDecoder().decode(raw))
+                        : raw.getBytes(StandardCharsets.UTF_8);
+                data = JSON.readValue(plaintext, RedisSessionPayload.class);
+            } catch (Exception e) {
+                return false;
+            }
+            double age = System.currentTimeMillis() / 1000.0 - data.createdAt();
+            return age <= maxAgeSeconds;
+        });
     }
 }

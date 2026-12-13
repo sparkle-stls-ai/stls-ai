@@ -2,6 +2,9 @@ package ai.stls.core.session;
 
 import ai.stls.core.crypto.StlsDirection;
 import ai.stls.core.crypto.StlsTransport;
+import io.lettuce.core.RedisClient;
+import io.lettuce.core.RedisURI;
+import io.lettuce.core.api.StatefulRedisConnection;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
@@ -236,6 +239,29 @@ class RedisSessionCacheTest {
             writer.put("sid-1", "kid-1", freshKey(), null).join();
             sleepMillis(1100);
             assertTrue(reader.get("sid-1").join().isEmpty());
+        }
+    }
+
+    // R22 — has() must agree with get() after max-age expiry, even
+    // called BEFORE any get() (external review finding, 2026-12):
+    // EXISTS alone doesn't know about max-age — only get()'s own
+    // application-level check does. Confirms the key is genuinely
+    // still present in Redis (Redis's own TTL hasn't fired) before
+    // asserting has() still correctly says false, so this is a real
+    // regression test, not a tautology.
+    @Test
+    void r22_hasAgreesWithGetAfterMaxAgeExpiry() throws Exception {
+        String prefix = "t-" + UUID.randomUUID();
+        RedisClient rawClient = RedisClient.create(RedisURI.create("redis://localhost:" + redisPort));
+        try (RedisSessionCache cache = connect(prefix, 1);
+             StatefulRedisConnection<String, String> rawConnection = rawClient.connect()) {
+            cache.put("sid-1", "kid-1", freshKey(), null).join();
+            sleepMillis(1100);
+            assertEquals(1, rawConnection.sync().exists(prefix + ":sid-1"));
+            assertFalse(cache.has("sid-1").join());
+            assertTrue(cache.get("sid-1").join().isEmpty()); // get() must agree
+        } finally {
+            rawClient.shutdown();
         }
     }
 

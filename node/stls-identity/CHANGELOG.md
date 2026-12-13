@@ -37,6 +37,13 @@ freshness.
   already used for `NetworkAuthorityCredential`/`OperationalCredential`
   verification — every caller of this convenience wrapper gets the
   authenticated status-list path by default.
+- **`fetchStatusBit()`/`fetchRemoteCredentialStatus()`'s
+  `keyResolver` left undefined was a silent fallback to the
+  unauthenticated path** (found by external review, before this
+  release ever went out). Reframed in both doc comments as the
+  explicit LEGACY, UNAUTHENTICATED path, and every call on that path
+  now logs a `console.warn` — no behavior change, just no longer
+  silent.
 
 ## [0.1.13] — 2026-12-12
 

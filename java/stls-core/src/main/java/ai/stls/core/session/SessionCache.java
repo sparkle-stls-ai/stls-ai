@@ -38,5 +38,11 @@ public interface SessionCache {
 
     CompletableFuture<Integer> size();
 
+    /**
+     * Whether sessionId is currently tracked (not expired) — must
+     * agree with {@link #get}: never {@code true} for a sessionId
+     * get() would refuse to return. Unlike get(), never mutates or
+     * refreshes anything — diagnostics only.
+     */
     CompletableFuture<Boolean> has(String sessionId);
 }

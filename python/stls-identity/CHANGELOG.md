@@ -44,6 +44,15 @@ authenticated status-list freshness. Companion fix in
   publish with the Governing Authority's own key, instead of
   discarding it after bootstrap — the real-world producer side of this
   fix.
+- **`fetch_status_bit()`/`fetch_remote_credential_status()`'s
+  `key_resolver=None` default was a silent fallback to the
+  unauthenticated path** (found by external review, before this
+  release ever went out), easy for a caller to land on without
+  realizing #113 even applies to them. Reframed in both docstrings as
+  the explicit LEGACY, UNAUTHENTICATED path (kept only for backward
+  compatibility, never recommended), and every call on that path now
+  logs a `logging.WARNING` — no behavior change, the default itself is
+  unchanged, but it is no longer silent.
 
 ## [0.1.13] — 2026-12-12
 

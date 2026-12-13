@@ -20,12 +20,16 @@
  *   M14 — max-age expired: get returns undefined even with a generous idle TTL
  *   M15 — an update put() does NOT reset the max-age clock
  *   M16 — max-age does not renew on access (unlike the idle TTL)
+ *   M17 — has() agrees with get() after max-age expiry, even as the
+ *         first call to see it
  *   R15 — maxAgeSeconds unset/0 (default): no absolute expiry, idle TTL only
  *   R16 — max-age expired: get returns undefined and removes the key from Redis
  *   R17 — max-age does not renew on access (unlike GETEX)
  *   R18 — no cross-instance coordination needed: two separate
  *         RedisSessionCache instances on the same Redis agree on max-age
  *         expiry by reading the same shared created_at
+ *   R22 — has() agrees with get() after max-age expiry, even called
+ *         before any get() (EXISTS alone can't see max-age)
  *   R19 — the raw session key is never stored, only the derived keys (issue #20 (a))
  *   R20 — with STLS_CORE_ATREST_KEY set, the stored payload is sealed and
  *         still round-trips through get() (issue #20 (b))
@@ -91,6 +95,19 @@ async function main(): Promise<void> {
     }
     assert.equal(await cache.get(SID1), undefined);
     console.log("OK: M16 max-age not reset by access (InMemory)");
+  }
+
+  // M17 — has() must agree with get() after max-age expiry, even when
+  // has() itself is the FIRST call to see it (external review
+  // finding, 2026-12): before this fix, has() only checked Map
+  // membership, never TTL/max-age.
+  {
+    const cache = new InMemorySessionCache({ maxSize: 10, ttlSeconds: 60, maxAgeSeconds: 1 });
+    await cache.put(SID1, KID1, freshKey());
+    await sleep(1100);
+    assert.equal(await cache.has(SID1), false);
+    assert.equal(await cache.get(SID1), undefined); // get() must agree
+    console.log("OK: M17 has() agrees with get() after max-age expiry (InMemory)");
   }
 
   const redisUrl = process.env.TEST_REDIS_URL ?? "redis://localhost:6399";
@@ -159,6 +176,29 @@ async function main(): Promise<void> {
     await instanceA.close();
     await instanceB.close();
     console.log("OK: R18 no cross-instance coordination needed (Redis)");
+  }
+
+  // R22 — has() must agree with get() after max-age expiry, even
+  // called BEFORE any get() (external review finding, 2026-12):
+  // EXISTS alone doesn't know about max-age — only get()'s own
+  // application-level check does. Confirms the key is genuinely still
+  // present in Redis (Redis's own TTL hasn't fired) before asserting
+  // has() still correctly says false, so this is a real regression
+  // test, not a tautology.
+  {
+    const raw = createClient({ url: redisUrl });
+    await raw.connect();
+    const cache = await RedisSessionCache.connect({
+      url: redisUrl, prefix, ttlSeconds: 300, maxAgeSeconds: 1,
+    });
+    await cache.put(SID1, KID1, freshKey());
+    await sleep(1100);
+    assert.equal(await raw.exists(`${prefix}:${SID1}`), 1);
+    assert.equal(await cache.has(SID1), false);
+    assert.equal(await cache.get(SID1), undefined); // get() must agree
+    await cache.close();
+    await raw.quit();
+    console.log("OK: R22 has() agrees with get() after max-age expiry (Redis)");
   }
 
   // R19 — the raw session key is never stored, only the derived keys

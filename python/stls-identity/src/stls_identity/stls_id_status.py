@@ -30,6 +30,7 @@ import gzip
 import datetime as dt
 import ipaddress
 import json
+import logging
 import os
 import socket
 from urllib.parse import urlparse
@@ -41,6 +42,8 @@ from typing import Awaitable, Callable
 
 from .stls_id_models import StatusListCredential, VerifiableCredential
 from .stls_id_signing import verify_credential_signature
+
+logger = logging.getLogger(__name__)
 
 KeyResolver = Callable[[str], Awaitable["Ed25519PublicKey | None"]]
 """Given a CredentialProof.verification_method id, resolves the Ed25519
@@ -219,17 +222,21 @@ async def fetch_status_bit(
     comment. Any non-loopback or non-http combination is still
     rejected exactly as before.
 
-    key_resolver (issue #113, opt-in — None by default means EXACTLY
-    the pre-#113 behavior, a raw unauthenticated dict read): when
-    given, the fetched document is parsed as a full StatusListCredential
-    and its `proof` is verified against whatever public key
-    `key_resolver(verification_method_id)` resolves, BEFORE its bits
-    are trusted. Without this, the SSRF hardening above only protects
-    WHERE the bytes come from, not WHETHER they were genuinely produced
-    by the issuer — a compromised/malicious status-list host (or a
-    replayed old response, see fetch_remote_credential_status()'s own
-    docstring) could otherwise serve an arbitrary "not revoked" answer
-    indefinitely.
+    key_resolver (issue #113): omitting it (None, the default) is the
+    LEGACY, UNAUTHENTICATED path — kept only so no existing caller
+    breaks, NOT a recommended way to call this. It reads the status
+    list as a raw, unsigned dict: the SSRF hardening above only
+    protects WHERE the bytes come from, not WHETHER they were
+    genuinely produced by the issuer — a compromised/malicious
+    status-list host (or a replayed old response, see
+    fetch_remote_credential_status()'s own docstring) could otherwise
+    serve an arbitrary "not revoked" answer indefinitely. Every call
+    on this path logs a WARNING (not silent — external review finding,
+    2026-12) precisely so it's never an accidental default in
+    anything that matters. Pass key_resolver to verify the document
+    as a signed StatusListCredential instead: its `proof` is checked
+    against whatever public key `key_resolver(verification_method_id)`
+    resolves, BEFORE its bits are trusted.
 
     `transport` is test-only (real callers never pass it): the address
     pinning/scheme/redirect checks above all run for real regardless —
@@ -248,6 +255,14 @@ async def fetch_status_bit(
     a signature that fails to verify — same fail-closed posture.
     """
     if key_resolver is None:
+        logger.warning(
+            "fetch_status_bit(%r): no key_resolver given — reading this "
+            "status list UNAUTHENTICATED (legacy pre-#113 behavior). A "
+            "compromised or spoofed status-list host could serve an "
+            "arbitrary answer undetected. Pass key_resolver to verify its "
+            "signature instead.",
+            status_list_url,
+        )
         payload = await _fetch_status_list_payload(status_list_url, transport=transport)
         encoded_list = payload.get("encodedList", "")
     else:
@@ -367,14 +382,17 @@ async def fetch_remote_credential_status(
     this shape, not just this deployment's own — both the URL and the
     index come from the credential itself.
 
-    key_resolver (issue #113, opt-in, None by default — pre-#113
-    behavior unchanged): without it, "freshness" is purely OUR OWN
-    fetch wall-clock time (`dt.datetime.now()` below), not anything the
-    issuer attests to — a party that can intercept/replay the HTTP
-    response (or a compromised/malicious status-list host) could serve
-    a stale "not revoked" document indefinitely and it would look
-    fresh, because freshness here would measure when *we* fetched it,
-    not when the issuer *published* it. With a key_resolver, the
+    key_resolver (issue #113): omitting it (None, the default) is the
+    LEGACY, UNAUTHENTICATED path, kept only for backward compatibility
+    — NOT recommended (see fetch_status_bit()'s own docstring; this
+    branch delegates to it, so the same WARNING log fires). Without
+    it, "freshness" is purely OUR OWN fetch wall-clock time
+    (`dt.datetime.now()` below), not anything the issuer attests to —
+    a party that can intercept/replay the HTTP response (or a
+    compromised/malicious status-list host) could serve a stale "not
+    revoked" document indefinitely and it would look fresh, because
+    freshness here would measure when *we* fetched it, not when the
+    issuer *published* it. With a key_resolver, the
     document's signature is verified first (see
     _fetch_verified_status_list_credential() above), and the returned
     "fetch time" becomes the credential's own authenticated

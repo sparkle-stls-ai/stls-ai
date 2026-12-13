@@ -44,6 +44,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - A breaking change to a public interface, released as a patch — same
     precedent as #105's identical-category change to
     `PendingChallengeCacheBase`.
+- **`SessionCacheBase.has()` could say `True` for a session `get()`
+  would already refuse to return** (found by external review, before
+  this release ever went out): `InMemorySessionCache.has()` checked
+  only dict membership; `RedisSessionCache.has()` checked only
+  `EXISTS` — neither applied the TTL/max-age expiry rules `get()`
+  does. A session past its absolute `SESSION_KEY_MAX_AGE_SECONDS`
+  (issue #6), checked by `has()` before anything else ever calls
+  `get()` on it, would incorrectly read as still tracked (Redis's own
+  idle-TTL hasn't necessarily fired by then, and the in-memory dict
+  entry is never proactively evicted). Both now replicate `get()`'s
+  own expiry checks, non-mutating (no eviction, no TTL renewal) — pure
+  reads, as a diagnostics-only method should be. No production call
+  site is affected (`has()` is not called anywhere outside tests
+  today), but the public contract is now actually honored. Regression
+  tests added for both backends (M17/R22,
+  `test_stls_core_session_cache.py`).
 
 ---
 

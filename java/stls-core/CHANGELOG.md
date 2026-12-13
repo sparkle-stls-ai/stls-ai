@@ -12,13 +12,26 @@ package is the Java/JVM port.
 
 ## [0.1.17] — 2026-12-13
 
-Version-only bump, no Java source changes — kept aligned with
-`python/stls-core` 0.1.17 / `node/stls-core` 0.1.17 (issue #115), which
-fixed `RedisSessionCache`'s synchronous-`redis-py` blocking bug on the
-Python side only. `ai.stls.core.session.RedisSessionCache` has always
-been built on Lettuce (async, `CompletableFuture`-friendly) rather than
-a blocking client — Java never had this bug class to begin with, same
-reasoning as `node/stls-core`'s own `session.ts`.
+No Java source changes from the async-blocking fix itself — kept
+aligned with `python/stls-core` 0.1.17 / `node/stls-core` 0.1.17
+(issue #115), which fixed `RedisSessionCache`'s synchronous-`redis-py`
+blocking bug on the Python side only. `ai.stls.core.session.RedisSessionCache`
+has always been built on Lettuce (async, `CompletableFuture`-friendly)
+rather than a blocking client — Java never had this bug class to begin
+with, same reasoning as `node/stls-core`'s own `session.ts`.
+
+### Fixed
+- **`SessionCache.has()` could say `true` for a session `get()` would
+  already refuse to return** (found by external review, before this
+  release ever went out — a different, real bug from the
+  async-blocking one above, that Java had independently of it):
+  `InMemorySessionCache.has()` checked only `containsKey`;
+  `RedisSessionCache.has()` checked only `EXISTS` — neither applied
+  the TTL/max-age expiry rules `get()` does. Both now replicate
+  `get()`'s own expiry checks, non-mutating (no eviction, no TTL
+  renewal) — pure reads, as a diagnostics-only method should be. No
+  production call site is affected. Regression tests added for both
+  backends (`InMemorySessionCacheTest`/`RedisSessionCacheTest`).
 
 ---
 

@@ -65,6 +65,12 @@ export interface SessionCache {
   /** Removes expired sessions. Returns the number removed (no-op on Redis: native TTL). */
   purgeExpired(): Promise<number>;
   size(): Promise<number>;
+  /**
+   * Whether sessionId is currently tracked (not expired) — must agree
+   * with get(): never true for a sessionId get() would refuse to
+   * return. Unlike get(), never mutates or refreshes anything —
+   * diagnostics only.
+   */
   has(sessionId: string): Promise<boolean>;
 }
 
@@ -189,8 +195,25 @@ export class InMemorySessionCache implements SessionCache {
     return this.store.size;
   }
 
+  /**
+   * Non-mutating: unlike get(), never evicts or refreshes the entry —
+   * just answers the question. Must still apply the same TTL/max-age
+   * expiry rules get() does, or it would say true for a session get()
+   * would already refuse to return (external review finding, 2026-12).
+   */
   async has(sessionId: string): Promise<boolean> {
-    return this.store.has(sessionId);
+    const entry = this.store.get(sessionId);
+    if (entry === undefined) {
+      return false;
+    }
+    const now = Date.now();
+    if (now - entry.lastAccessMs > this.ttlMs) {
+      return false;
+    }
+    if (this.maxAgeMs > 0 && now - entry.createdAtMs > this.maxAgeMs) {
+      return false;
+    }
+    return true;
   }
 }
 
