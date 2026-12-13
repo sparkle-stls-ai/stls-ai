@@ -31,32 +31,37 @@ with open(HERE / "pqc-handshake-request.json") as f:
 request = PQCHandshakeRequest(**request_data)
 session_cache = InMemorySessionCache()
 
-response = asyncio.run(perform_pqc_handshake(request, session_cache))
-print("Python: perform_pqc_handshake() OK, session_id =", response.session_id, "kid =", response.kid)
 
-transport = session_cache.get(response.session_id)
-assert transport is not None, "session not found in cache right after perform_pqc_handshake()"
+async def main() -> None:
+    response = await perform_pqc_handshake(request, session_cache)
+    print("Python: perform_pqc_handshake() OK, session_id =", response.session_id, "kid =", response.kid)
 
-envelope = transport.encrypt(b"hello-from-python-pqc-handshake")
+    transport = await session_cache.get(response.session_id)
+    assert transport is not None, "session not found in cache right after perform_pqc_handshake()"
 
-with open(HERE / "pqc-handshake-response.json", "w") as f:
-    json.dump({**response.model_dump(), "envelope_from_python": envelope.to_dict()}, f)
-print("Python: envelope for Node written, waiting for Node's envelope...")
+    envelope = transport.encrypt(b"hello-from-python-pqc-handshake")
 
-node_envelope_path = HERE / "pqc-handshake-node-envelope.json"
-deadline = time.monotonic() + 20.0
-while not node_envelope_path.exists():
-    if time.monotonic() > deadline:
-        raise TimeoutError("Node never produced pqc-handshake-node-envelope.json within 20s")
-    time.sleep(0.2)
+    with open(HERE / "pqc-handshake-response.json", "w") as f:
+        json.dump({**response.model_dump(), "envelope_from_python": envelope.to_dict()}, f)
+    print("Python: envelope for Node written, waiting for Node's envelope...")
 
-with open(node_envelope_path) as f:
-    node_envelope_dict = json.load(f)
+    node_envelope_path = HERE / "pqc-handshake-node-envelope.json"
+    deadline = time.monotonic() + 20.0
+    while not node_envelope_path.exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError("Node never produced pqc-handshake-node-envelope.json within 20s")
+        time.sleep(0.2)
 
-from stls_core.stls_core_crypto import StlsEnvelope
+    with open(node_envelope_path) as f:
+        node_envelope_dict = json.load(f)
 
-node_envelope = StlsEnvelope.from_dict(node_envelope_dict)
-plaintext = transport.decrypt(node_envelope)
-assert plaintext == b"hello-from-node-pqc-handshake", f"mismatch: {plaintext!r}"
-print("Python: decrypted Node's envelope with the SAME session ->", plaintext)
-print("ALL PYTHON-SIDE PQC HANDSHAKE CHECKS PASSED")
+    from stls_core.stls_core_crypto import StlsEnvelope
+
+    node_envelope = StlsEnvelope.from_dict(node_envelope_dict)
+    plaintext = transport.decrypt(node_envelope)
+    assert plaintext == b"hello-from-node-pqc-handshake", f"mismatch: {plaintext!r}"
+    print("Python: decrypted Node's envelope with the SAME session ->", plaintext)
+    print("ALL PYTHON-SIDE PQC HANDSHAKE CHECKS PASSED")
+
+
+asyncio.run(main())
