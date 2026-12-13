@@ -24,7 +24,8 @@ import * as https from "node:https";
 import * as dns from "node:dns";
 import * as net from "node:net";
 import type { IncomingMessage, ClientRequest } from "node:http";
-import type { VerifiableCredential } from "./models.js";
+import type { StatusListCredential, VerifiableCredential } from "./models.js";
+import { verifyCredentialSignature } from "./signing.js";
 
 export const MRI_SECONDS = 300; // 5 minutes — matches the revocation freshness requirement
 
@@ -265,31 +266,15 @@ export class StatusListManager {
 }
 
 /**
- * Verifier-side inverse of publish(): fetches a published
- * StatusListCredential over HTTP and checks a single bit. Only works
- * against a document actually produced by publish() (or wire-compatible
- * with it).
- *
- * Throws on fetch failure or a missing/empty encodedList — fails
- * loudly rather than silently treating "couldn't check" as "not
- * revoked", same fail-closed posture as verifier.ts's MRI staleness
- * check.
- *
- * SSRF-hardened (issue #101): https-only, every candidate address is
- * checked against the blocklist before any connection and again, via
- * `lookup`, at connect time (see safeLookup() above); redirects are
- * rejected rather than followed; the response body is capped at
- * MAX_STATUS_LIST_RESPONSE_BYTES. `requestFn` is test-only, for
- * injecting a fake transport (same role as fetch_status_bit()'s
- * `transport` param on the Python side) — production code must never
- * pass it.
+ * Raw HTTP fetch + JSON parse shared by the signed and unsigned paths
+ * below — the SSRF guard (scheme check, address resolution, redirect
+ * rejection, size cap) lives here exactly once. Mirrors
+ * stls_id_status.py's `_fetch_status_list_payload()` (issue #113).
  */
-export async function fetchStatusBit(
+async function fetchStatusListPayload(
   statusListUrl: string,
-  index: number,
-  options?: { requestFn?: RequestFn },
-): Promise<boolean> {
-  const requestFn = options?.requestFn ?? (https.request as unknown as RequestFn);
+  requestFn: RequestFn,
+): Promise<Record<string, unknown>> {
   const url = new URL(statusListUrl);
   if (url.protocol !== "https:") {
     throw new Error(`unsupported scheme for status list URL: ${url.protocol} (https: required)`);
@@ -344,13 +329,13 @@ export async function fetchStatusBit(
     req.end();
   });
 
-  const payload = JSON.parse(body.toString("utf-8")) as { encodedList?: string };
+  return JSON.parse(body.toString("utf-8")) as Record<string, unknown>;
+}
 
-  const encodedList = payload.encodedList ?? "";
+function statusBitFromEncodedList(encodedList: string, index: number, statusListUrl: string): boolean {
   if (!encodedList) {
     throw new Error(`empty or missing encodedList at ${statusListUrl}`);
   }
-
   const decompressed = gunzipSync(Buffer.from(encodedList, "base64url"));
   const byteIdx = Math.floor(index / 8);
   const bitIdx = index % 8;
@@ -361,20 +346,123 @@ export async function fetchStatusBit(
 }
 
 /**
+ * Given a CredentialProof.verificationMethod id, resolves the Ed25519
+ * public key (raw 32 bytes) that should have signed it, or null if
+ * unknown/untrusted. Mirrors stls_id_status.py's `KeyResolver` (issue
+ * #113).
+ */
+export type StatusListKeyResolver = (verificationMethodId: string) => Promise<Uint8Array | null>;
+
+/**
+ * Fetches a StatusListCredential and verifies its signature before
+ * trusting anything in it — the authenticated counterpart of a plain
+ * fetchStatusListPayload() call. Throws on an unsigned document, an
+ * unresolvable signer, or a bad signature: a status list is either
+ * genuinely authenticated end to end, or this never returns one.
+ */
+async function fetchVerifiedStatusListCredential(
+  statusListUrl: string,
+  keyResolver: StatusListKeyResolver,
+  requestFn: RequestFn,
+): Promise<StatusListCredential> {
+  const payload = await fetchStatusListPayload(statusListUrl, requestFn);
+  const credential = payload as unknown as StatusListCredential;
+  const proof = credential.proof;
+  if (!proof) {
+    throw new Error(
+      `status list at ${statusListUrl} is unsigned, but a keyResolver was provided — refusing to trust an unauthenticated status list`,
+    );
+  }
+  const publicKey = await keyResolver(proof.verificationMethod);
+  if (!publicKey) {
+    throw new Error(`unknown or untrusted status list signer: ${proof.verificationMethod}`);
+  }
+  if (!verifyCredentialSignature(credential, publicKey)) {
+    throw new Error(`status list signature verification failed for ${statusListUrl}`);
+  }
+  return credential;
+}
+
+/**
+ * Verifier-side inverse of publish(): fetches a published
+ * StatusListCredential over HTTP and checks a single bit. Only works
+ * against a document actually produced by publish() (or wire-compatible
+ * with it).
+ *
+ * Throws on fetch failure or a missing/empty encodedList — fails
+ * loudly rather than silently treating "couldn't check" as "not
+ * revoked", same fail-closed posture as verifier.ts's MRI staleness
+ * check.
+ *
+ * SSRF-hardened (issue #101): https-only, every candidate address is
+ * checked against the blocklist before any connection and again, via
+ * `lookup`, at connect time (see safeLookup() above); redirects are
+ * rejected rather than followed; the response body is capped at
+ * MAX_STATUS_LIST_RESPONSE_BYTES. `requestFn` is test-only, for
+ * injecting a fake transport (same role as fetch_status_bit()'s
+ * `transport` param on the Python side) — production code must never
+ * pass it.
+ *
+ * `keyResolver` (issue #113): omitting it (undefined, the default) is
+ * the LEGACY, UNAUTHENTICATED path — kept only so no existing caller
+ * breaks, NOT a recommended way to call this; every call on this path
+ * logs a console.warn (not silent — external review finding,
+ * 2026-12). Pass it to have the document fetched AS a
+ * StatusListCredential and its signature verified before the bit is
+ * read — an unsigned or wrongly-signed document is then rejected
+ * outright instead of being trusted blindly.
+ */
+export async function fetchStatusBit(
+  statusListUrl: string,
+  index: number,
+  options?: { requestFn?: RequestFn; keyResolver?: StatusListKeyResolver },
+): Promise<boolean> {
+  const requestFn = options?.requestFn ?? (https.request as unknown as RequestFn);
+  if (options?.keyResolver) {
+    const credential = await fetchVerifiedStatusListCredential(statusListUrl, options.keyResolver, requestFn);
+    return statusBitFromEncodedList(credential.encodedList, index, statusListUrl);
+  }
+  console.warn(
+    `fetchStatusBit(${statusListUrl}): no keyResolver given — reading this status list ` +
+      "UNAUTHENTICATED (legacy pre-#113 behavior). A compromised or spoofed status-list host " +
+      "could serve an arbitrary answer undetected. Pass keyResolver to verify its signature instead.",
+  );
+  const payload = await fetchStatusListPayload(statusListUrl, requestFn);
+  const encodedList = (payload as { encodedList?: string }).encodedList ?? "";
+  return statusBitFromEncodedList(encodedList, index, statusListUrl);
+}
+
+/**
  * Ready-to-use status resolver for request-verifier.ts — fetches the
  * credential's OWN issuer-published status list
  * (credentialStatus.statusListCredential) and checks its bit. Works
  * for any credential whose issuer publishes a StatusListCredential in
  * this shape, not just this deployment's own.
+ *
+ * `keyResolver` (issue #113): omitting it is the LEGACY,
+ * UNAUTHENTICATED path (see fetchStatusBit()'s own doc comment; this
+ * branch delegates to it, so the same console.warn fires) — freshness
+ * (`fetchTime`) is then just this process's fetch-time clock. Pass it
+ * to have freshness come from the status list's own signed
+ * `validFrom` instead, with signature verification before the bit is
+ * trusted — see fetchVerifiedStatusListCredential().
  */
 export async function fetchRemoteCredentialStatus(
   credential: VerifiableCredential,
+  options?: { requestFn?: RequestFn; keyResolver?: StatusListKeyResolver },
 ): Promise<{ fetchTime: Date; isRevoked: boolean }> {
-  const isRevoked = await fetchStatusBit(
-    credential.credentialStatus.statusListCredential,
-    credential.credentialStatus.statusListIndex,
-  );
-  return { fetchTime: new Date(), isRevoked };
+  const url = credential.credentialStatus.statusListCredential;
+  const index = credential.credentialStatus.statusListIndex;
+  const requestFn = options?.requestFn ?? (https.request as unknown as RequestFn);
+
+  if (!options?.keyResolver) {
+    const isRevoked = await fetchStatusBit(url, index, { requestFn });
+    return { fetchTime: new Date(), isRevoked };
+  }
+
+  const statusCredential = await fetchVerifiedStatusListCredential(url, options.keyResolver, requestFn);
+  const isRevoked = statusBitFromEncodedList(statusCredential.encodedList, index, url);
+  return { fetchTime: new Date(statusCredential.validFrom), isRevoked };
 }
 
 /** Convenience matching stls-core's own createClient + connect pattern. */

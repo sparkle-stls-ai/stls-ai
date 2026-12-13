@@ -54,7 +54,7 @@ public class StlsServerState {
                     .get();
         }
 
-        LOG.info("20_server_springboot ready (KEY_PROVIDER_NAME={})", providerName);
+        LOG.info("22_server_springboot ready (KEY_PROVIDER_NAME={})", providerName);
     }
 
     public String providerName() {

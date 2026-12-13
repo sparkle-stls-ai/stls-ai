@@ -7,6 +7,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.16] — 2026-12-13
+
+### Fixed
+- `StlsMcpMiddleware._handle_http()` now awaits `SessionCacheBase.get()`
+  (issue #115, `stls-core` 0.1.17) — `RedisSessionCache` is no longer
+  synchronous, and the in-memory backend's methods are `async def` too
+  for interface uniformity. Requires `stls_core>=0.1.17`.
+
+---
+
 ## [0.1.15] — 2026-12-12
 
 ### Added

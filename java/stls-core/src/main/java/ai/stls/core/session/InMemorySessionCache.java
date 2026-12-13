@@ -155,10 +155,28 @@ public final class InMemorySessionCache implements SessionCache {
         }
     }
 
+    /**
+     * Non-mutating: unlike {@link #get}, never evicts or refreshes the
+     * entry — just answers the question. Must still apply the same
+     * TTL/max-age expiry rules get() does, or it would say {@code true}
+     * for a session get() would already refuse to return (external
+     * review finding, 2026-12).
+     */
     @Override
     public CompletableFuture<Boolean> has(String sessionId) {
         synchronized (lock) {
-            return CompletableFuture.completedFuture(store.containsKey(sessionId));
+            CacheEntry entry = store.get(sessionId);
+            if (entry == null) {
+                return CompletableFuture.completedFuture(false);
+            }
+            long now = System.currentTimeMillis();
+            if (now - entry.lastAccessMs() > ttlMillis) {
+                return CompletableFuture.completedFuture(false);
+            }
+            if (maxAgeMillis > 0 && now - entry.createdAtMs() > maxAgeMillis) {
+                return CompletableFuture.completedFuture(false);
+            }
+            return CompletableFuture.completedFuture(true);
         }
     }
 }

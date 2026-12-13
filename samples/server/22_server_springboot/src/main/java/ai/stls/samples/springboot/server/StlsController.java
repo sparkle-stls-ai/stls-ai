@@ -101,7 +101,7 @@ public final class StlsController {
         }
 
         String originalText = String.valueOf(ping.body().getOrDefault("text", ""));
-        System.out.printf("[20_server_springboot] received (session=%s): %s%n", sessionId, ping.body());
+        System.out.printf("[22_server_springboot] received (session=%s): %s%n", sessionId, ping.body());
 
         DidCommMessage pong = DidCommMessage.build(
                 "https://stls.example/protocols/ping/1.0/pong",

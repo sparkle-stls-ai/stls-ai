@@ -57,8 +57,6 @@ import datetime as dt
 import uuid
 from typing import Awaitable, Callable
 
-import base58
-import rfc8785
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from stls_core.auth import AuditEntry, AuthResult, default_audit_hook
@@ -68,13 +66,13 @@ from .stls_id_credential_cache import IdentityCredentialCacheFactory
 from .stls_id_did import domain_and_path_to_did
 from .stls_id_keystore import IdentityKeystoreFactory
 from .stls_id_models import (
-    CredentialProof,
     CredentialStatus,
     NetworkAuthorityCredential,
     OperationalCredential,
     OperationalCredentialSubject,
 )
 from .stls_id_presentation import resolve_current_verification_method_id
+from .stls_id_signing import sign_credential
 from .stls_id_status import StatusListManager
 
 DEFAULT_OPERATIONAL_VALIDITY = dt.timedelta(days=30)
@@ -243,21 +241,16 @@ class DelegationManager:
         ))
 
     # -- signing -----------------------------------------------------
-    # Same pattern as IdentityManager._sign() in issuer.py — kept as a
-    # deliberate, small duplication rather than a premature shared
-    # abstraction; extract to a common helper if a third signer appears.
+    # Was a deliberate, small duplication of IdentityManager._sign() in
+    # issuer.py, kept rather than a premature shared abstraction, until
+    # a third signer appeared (StatusListCredential, issue #113) —
+    # extracted at that point into stls_id_signing.sign_credential(),
+    # which this now just delegates to.
 
     def _sign(self, credential: OperationalCredential) -> OperationalCredential:
-        payload = credential.model_dump(mode="json", by_alias=True, exclude_none=True)
-        canonical = rfc8785.dumps(payload)
-        signature = self._signing_key.sign(canonical)
-
-        credential.proof = CredentialProof(
-            created=dt.datetime.now(dt.timezone.utc),
-            verification_method=self._vm_id,
-            proof_value="z" + base58.b58encode(signature).decode("ascii"),
+        return sign_credential(
+            credential, signing_key=self._signing_key, verification_method_id=self._vm_id,
         )
-        return credential
 
 
 def load_delegation_manager(

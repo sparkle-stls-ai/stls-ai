@@ -68,7 +68,7 @@ async def _post_envelope(client: httpx.AsyncClient, session_id: str, envelope: d
 
 async def test_A01_no_anti_replay_configured_allows_resend():
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
+    await cache.put(SID1, KID1, KEY1)
     transport = StlsTransport(session_key=KEY1, session_id=SID1)
 
     middleware = StlsMcpMiddleware(_echo_plain_app, cache, anti_replay=None)
@@ -82,7 +82,7 @@ async def test_A01_no_anti_replay_configured_allows_resend():
 
 async def test_A02_exact_replay_rejected_on_second_delivery():
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
+    await cache.put(SID1, KID1, KEY1)
     transport = StlsTransport(session_key=KEY1, session_id=SID1)
 
     middleware = StlsMcpMiddleware(_echo_plain_app, cache, anti_replay=InMemoryAntiReplayWindow())
@@ -97,7 +97,7 @@ async def test_A02_exact_replay_rejected_on_second_delivery():
 
 async def test_A03_two_fresh_encryptions_of_same_payload_both_succeed():
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
+    await cache.put(SID1, KID1, KEY1)
     transport = StlsTransport(session_key=KEY1, session_id=SID1)
 
     middleware = StlsMcpMiddleware(_echo_plain_app, cache, anti_replay=InMemoryAntiReplayWindow())
@@ -113,8 +113,8 @@ async def test_A03_two_fresh_encryptions_of_same_payload_both_succeed():
 
 async def test_A04_replay_on_one_session_does_not_affect_another():
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
-    cache.put(SID2, "kid-bbb", KEY1)
+    await cache.put(SID1, KID1, KEY1)
+    await cache.put(SID2, "kid-bbb", KEY1)
     transport_1 = StlsTransport(session_key=KEY1, session_id=SID1)
     transport_2 = StlsTransport(session_key=KEY1, session_id=SID2)
 

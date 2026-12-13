@@ -34,6 +34,7 @@ load_dotenv(".env.identity_bridge")
 
 import redis.asyncio as redis_asyncio
 import uvicorn
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI
 
 from stls_identity import (
@@ -45,6 +46,8 @@ from stls_identity import (
     bootstrap_signing_key,
     build_did_document,
     create_identity_bridge_router,
+    current_verification_method,
+    sign_credential,
 )
 
 logging.basicConfig(
@@ -108,6 +111,14 @@ app.include_router(router)
 
 _refresher_task: asyncio.Task | None = None
 
+# Set once in _ensure_schema(), before _publish_once() is ever called
+# (both the immediate startup publish and every periodic cycle) —
+# _publish_once() signs every StatusListCredential it builds with
+# these (issue #113: an unsigned status list lets anyone forge "not
+# revoked" by serving a stale or doctored bitstring).
+_authority_signing_key: Ed25519PrivateKey | None = None
+_authority_verification_method_id: str | None = None
+
 
 async def _publish_once() -> None:
     """Reads the current bitstring from Redis (StatusListManager.publish(),
@@ -115,12 +126,20 @@ async def _publish_once() -> None:
     bridge serves. Without this, /identity/status-list stays empty
     forever — IdentityManager.revoke() only updates the bit on Redis,
     it doesn't publish anything externally on its own."""
+    assert _authority_signing_key is not None and _authority_verification_method_id is not None, (
+        "_ensure_schema() must run (and bootstrap the Authority's key) before _publish_once()"
+    )
     encoded_list, valid_from = await status_list_manager.publish()
     credential = StatusListCredential(
         id=_STATUS_LIST_PUBLISH_URL,
         issuer=_GOVERNING_AUTHORITY_DID,
         valid_from=valid_from,
         encoded_list=encoded_list,
+    )
+    credential = sign_credential(
+        credential,
+        signing_key=_authority_signing_key,
+        verification_method_id=_authority_verification_method_id,
     )
     await status_cache_store.put(_IDENTITY_AUTHORITY_ID, credential)
     logger.info("status list published (valid_from=%s)", valid_from.isoformat())
@@ -157,7 +176,7 @@ async def _ensure_schema() -> None:
     # /.well-known/did.json responds "authority DID Document not
     # bootstrapped yet" forever — not a transient error.
     keystore = IdentityKeystoreFactory.build()
-    _, authority_pub, _ = bootstrap_signing_key(_GOVERNING_AUTHORITY_AGENT_ID, keystore)
+    authority_priv, authority_pub, _ = bootstrap_signing_key(_GOVERNING_AUTHORITY_AGENT_ID, keystore)
     authority_document = build_did_document(
         host=_GOVERNING_AUTHORITY_HOST,
         agent_path_segments=[],  # plain DID (did:web:<host>), not an "agent" that happens to be called governing-authority
@@ -165,6 +184,16 @@ async def _ensure_schema() -> None:
         signing_public_key=authority_pub,
     )
     await did_store.put(_GOVERNING_AUTHORITY_AGENT_ID, authority_document)
+
+    # Captured here (not discarded like before #113) so _publish_once()
+    # can sign the StatusListCredential it publishes. The id comes from
+    # the document we just built, via current_verification_method()
+    # rather than a hardcoded "#key-1" — the same freshly-built,
+    # single-key document is what did_store.put() just persisted above,
+    # so the two are guaranteed consistent at this point.
+    global _authority_signing_key, _authority_verification_method_id
+    _authority_signing_key = authority_priv
+    _authority_verification_method_id = current_verification_method(authority_document).id
 
     # Immediate publish at startup — without this, /identity/status-list
     # would respond "not published yet" until the periodic task's first cycle.

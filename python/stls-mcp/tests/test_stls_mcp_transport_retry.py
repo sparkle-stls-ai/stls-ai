@@ -87,7 +87,7 @@ def _request(payload: dict) -> httpx.Request:
 async def test_c01_happy_path_no_retry():
     """C01 — no expiry: request succeeds without ever invoking rehandshake."""
     cache = InMemorySessionCache(max_size=10, ttl_seconds=60)
-    cache.put(SID1, KID1, KEY1)
+    await cache.put(SID1, KID1, KEY1)
     transport = StlsTransport(session_key=KEY1, session_id=SID1)
 
     middleware = StlsMcpMiddleware(_echo_plain_app, cache)
@@ -132,7 +132,7 @@ async def test_c02_expired_session_retried_successfully():
         nonlocal rehandshake_calls
         rehandshake_calls += 1
         new_transport = StlsTransport(session_key=KEY2, session_id=SID2)
-        cache.put(SID2, KID2, KEY2)  # what a real handshake does server-side
+        await cache.put(SID2, KID2, KEY2)  # what a real handshake does server-side
         return SID2, new_transport
 
     client_transport = StlsHttpxTransport(

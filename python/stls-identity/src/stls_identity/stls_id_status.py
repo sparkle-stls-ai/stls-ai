@@ -30,14 +30,31 @@ import gzip
 import datetime as dt
 import ipaddress
 import json
+import logging
 import os
 import socket
 from urllib.parse import urlparse
 
 import httpx
 import redis.asyncio as redis
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from typing import Awaitable, Callable
 
-from .stls_id_models import VerifiableCredential
+from .stls_id_models import StatusListCredential, VerifiableCredential
+from .stls_id_signing import verify_credential_signature
+
+logger = logging.getLogger(__name__)
+
+KeyResolver = Callable[[str], Awaitable["Ed25519PublicKey | None"]]
+"""Given a CredentialProof.verification_method id, resolves the Ed25519
+public key that should have signed it, or None if unknown/untrusted.
+Passed to fetch_status_bit()/fetch_remote_credential_status() (issue
+#113) to authenticate a fetched StatusListCredential before trusting
+its bits — the Governing Authority's own key is the right one to pass
+here, resolved the same way request_presentation_verifier_from_env()
+already resolves it for NetworkAuthorityCredential/OperationalCredential
+verification, since the status list is signed by that same Authority
+key."""
 
 MRI_SECONDS = 300  # 5 minutes — matches the revocation freshness requirement
 
@@ -172,7 +189,11 @@ async def _resolve_safe_address(
 
 
 async def fetch_status_bit(
-    status_list_url: str, index: int, *, transport: httpx.AsyncBaseTransport | None = None,
+    status_list_url: str,
+    index: int,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    key_resolver: "KeyResolver | None" = None,
 ) -> bool:
     """
     Verifier-side inverse of publish(): fetches a published
@@ -201,6 +222,22 @@ async def fetch_status_bit(
     comment. Any non-loopback or non-http combination is still
     rejected exactly as before.
 
+    key_resolver (issue #113): omitting it (None, the default) is the
+    LEGACY, UNAUTHENTICATED path — kept only so no existing caller
+    breaks, NOT a recommended way to call this. It reads the status
+    list as a raw, unsigned dict: the SSRF hardening above only
+    protects WHERE the bytes come from, not WHETHER they were
+    genuinely produced by the issuer — a compromised/malicious
+    status-list host (or a replayed old response, see
+    fetch_remote_credential_status()'s own docstring) could otherwise
+    serve an arbitrary "not revoked" answer indefinitely. Every call
+    on this path logs a WARNING (not silent — external review finding,
+    2026-12) precisely so it's never an accidental default in
+    anything that matters. Pass key_resolver to verify the document
+    as a signed StatusListCredential instead: its `proof` is checked
+    against whatever public key `key_resolver(verification_method_id)`
+    resolves, BEFORE its bits are trusted.
+
     `transport` is test-only (real callers never pass it): the address
     pinning/scheme/redirect checks above all run for real regardless —
     it only substitutes what happens AFTER that, so tests can control
@@ -213,8 +250,40 @@ async def fetch_status_bit(
     Raises on fetch failure or a missing/empty encodedList — fails
     loudly rather than silently treating "couldn't check" as "not
     revoked", same fail-closed posture as verify_not_revoked()'s MRI
-    staleness check (stls_id_verifier.py).
+    staleness check (stls_id_verifier.py). With a key_resolver, also
+    raises on a missing/unsigned proof, an unknown/untrusted signer, or
+    a signature that fails to verify — same fail-closed posture.
     """
+    if key_resolver is None:
+        logger.warning(
+            "fetch_status_bit(%r): no key_resolver given — reading this "
+            "status list UNAUTHENTICATED (legacy pre-#113 behavior). A "
+            "compromised or spoofed status-list host could serve an "
+            "arbitrary answer undetected. Pass key_resolver to verify its "
+            "signature instead.",
+            status_list_url,
+        )
+        payload = await _fetch_status_list_payload(status_list_url, transport=transport)
+        encoded_list = payload.get("encodedList", "")
+    else:
+        credential = await _fetch_verified_status_list_credential(
+            status_list_url, key_resolver=key_resolver, transport=transport,
+        )
+        encoded_list = credential.encoded_list
+    return _status_bit_from_encoded_list(encoded_list, index)
+
+
+async def _fetch_status_list_payload(
+    status_list_url: str, *, transport: httpx.AsyncBaseTransport | None = None,
+) -> dict:
+    """SSRF-hardened (issue #101) HTTP fetch, shared by fetch_status_bit()
+    and _fetch_verified_status_list_credential() below — see
+    fetch_status_bit()'s own docstring for the full rationale of every
+    check here (https-only, pinned resolved address, no redirects,
+    size-capped streaming read). Returns the raw parsed JSON, not yet
+    validated as a StatusListCredential — the caller decides whether to
+    do that (fetch_status_bit()'s default, key_resolver-less path never
+    did, and still doesn't, to stay byte-for-byte backward compatible)."""
     parsed = urlparse(status_list_url)
     insecure_loopback = STATUS_LIST_ALLOW_INSECURE_LOOPBACK and parsed.scheme == "http"
     if parsed.scheme != "https" and not insecure_loopback:
@@ -253,11 +322,47 @@ async def fetch_status_bit(
                         f"status list response from {status_list_url!r} exceeds "
                         f"{MAX_STATUS_LIST_RESPONSE_BYTES} bytes — aborting"
                     )
-    payload = json.loads(bytes(body))
+    return json.loads(bytes(body))
 
-    encoded_list = payload.get("encodedList", "")
+
+async def _fetch_verified_status_list_credential(
+    status_list_url: str,
+    *,
+    key_resolver: "KeyResolver",
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> StatusListCredential:
+    """Fetches and authenticates a StatusListCredential (issue #113):
+    parses the raw JSON as a full StatusListCredential (not just a dict
+    read of `encodedList`) and verifies its `proof` against whatever
+    public key `key_resolver` resolves for the signing
+    verification_method — BEFORE the caller trusts anything in it,
+    including `encodedList` and `validFrom`."""
+    payload = await _fetch_status_list_payload(status_list_url, transport=transport)
+    credential = StatusListCredential.model_validate(payload)
+
+    proof = credential.proof
+    if proof is None:
+        raise ValueError(
+            f"status list at {status_list_url!r} is unsigned, but a key_resolver "
+            "was provided — refusing to trust an unauthenticated status list"
+        )
+    public_key = await key_resolver(proof.verification_method)
+    if public_key is None:
+        raise ValueError(
+            f"unknown or untrusted status list signer: {proof.verification_method!r}"
+        )
+    if not verify_credential_signature(credential, public_key):
+        raise ValueError(f"status list signature verification failed for {status_list_url!r}")
+    return credential
+
+
+def _status_bit_from_encoded_list(encoded_list: str, index: int) -> bool:
+    """Shared by fetch_status_bit()'s both paths (with and without a
+    key_resolver) — the base64url+gzip decode and single-bit read,
+    identical either way; only how `encoded_list` itself was obtained
+    (and authenticated) differs upstream."""
     if not encoded_list:
-        raise ValueError(f"empty or missing encodedList at {status_list_url}")
+        raise ValueError("empty or missing encodedList")
 
     padded = encoded_list + "=" * (-len(encoded_list) % 4)
     decompressed = gzip.decompress(base64.urlsafe_b64decode(padded))
@@ -266,7 +371,7 @@ async def fetch_status_bit(
 
 
 async def fetch_remote_credential_status(
-    credential: VerifiableCredential,
+    credential: VerifiableCredential, *, key_resolver: "KeyResolver | None" = None,
 ) -> tuple[dt.datetime, bool]:
     """
     Ready-to-use `status_resolver` for RequestPresentationVerifier
@@ -276,9 +381,36 @@ async def fetch_remote_credential_status(
     for any credential whose issuer publishes a StatusListCredential
     this shape, not just this deployment's own — both the URL and the
     index come from the credential itself.
+
+    key_resolver (issue #113): omitting it (None, the default) is the
+    LEGACY, UNAUTHENTICATED path, kept only for backward compatibility
+    — NOT recommended (see fetch_status_bit()'s own docstring; this
+    branch delegates to it, so the same WARNING log fires). Without
+    it, "freshness" is purely OUR OWN fetch wall-clock time
+    (`dt.datetime.now()` below), not anything the issuer attests to —
+    a party that can intercept/replay the HTTP response (or a
+    compromised/malicious status-list host) could serve a stale "not
+    revoked" document indefinitely and it would look fresh, because
+    freshness here would measure when *we* fetched it, not when the
+    issuer *published* it. With a key_resolver, the
+    document's signature is verified first (see
+    _fetch_verified_status_list_credential() above), and the returned
+    "fetch time" becomes the credential's own authenticated
+    `valid_from` instead — a replayed old document now correctly reads
+    as stale once enough real wall-clock time has passed since the
+    issuer actually published it, regardless of when it was (re)served
+    to us. Deliberately does NOT call fetch_status_bit() in this branch
+    (which stays key_resolver-aware but boolean-only) — getting both
+    the bit and the authenticated valid_from without fetching the
+    document twice needs the credential itself, not just its bit.
     """
-    is_revoked = await fetch_status_bit(
-        credential.credential_status.status_list_credential,
-        credential.credential_status.status_list_index,
-    )
-    return dt.datetime.now(dt.timezone.utc), is_revoked
+    url = credential.credential_status.status_list_credential
+    index = credential.credential_status.status_list_index
+
+    if key_resolver is None:
+        is_revoked = await fetch_status_bit(url, index)
+        return dt.datetime.now(dt.timezone.utc), is_revoked
+
+    status_credential = await _fetch_verified_status_list_credential(url, key_resolver=key_resolver)
+    is_revoked = _status_bit_from_encoded_list(status_credential.encoded_list, index)
+    return status_credential.valid_from, is_revoked

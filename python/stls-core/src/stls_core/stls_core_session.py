@@ -64,11 +64,45 @@ Backward compatibility:
   SessionCache = InMemorySessionCache  (alias)
 
 Public interface (SessionCacheBase):
-  put(session_id, kid, session_key)  → None
-  get(session_id)                    → Optional[StlsTransport]
-  remove(session_id)                 → bool
-  purge_expired()                    → int
-  __len__(), __contains__()
+  put(session_id, kid, session_key)  → None            (async def)
+  get(session_id)                    → Optional[StlsTransport]  (async def)
+  remove(session_id)                 → bool             (async def)
+  purge_expired()                    → int              (async def)
+  size()                             → int              (async def)
+  has(session_id)                    → bool             (async def)
+
+Async interface (issue #115, same reasoning as
+stls_core_identity_challenge_cache.py's own #105 fix, which this module
+docstring already named as the pending follow-up): all of the above are
+`async def` on BOTH backends. RedisSessionCache genuinely needs this —
+it now uses redis.asyncio instead of the synchronous redis-py client,
+because the synchronous client's set()/getex()/delete()/keys() calls are
+real blocking network I/O, previously called un-awaited from
+stls-core's/stls-mcp's/stls-a2a's async request-handling code (each call
+blocked the whole event loop, and every other request that process was
+concurrently serving, for the duration of the Redis round trip).
+InMemorySessionCache does no real I/O at all, so making it `async def`
+too is purely for interface uniformity — there is no `await`-tolerant
+syntax in Python for a caller that doesn't statically know which backend
+it has, unlike JavaScript's `await` on a non-Promise value, so both
+backends must genuinely be coroutines for one `await`-ing caller to work
+against either (node/stls-core's own session.ts has always been async
+for the same reason — Node never had this bug class).
+
+`__len__`/`__contains__` are dropped from SessionCacheBase — Python has
+no async protocol for either dunder — in favor of explicit `size()`/
+`has()` async methods, matching the naming node/stls-core/src/session.ts
+already uses (`size(): Promise<number>`, `has(): Promise<boolean>`, not
+getters). InMemorySessionCache keeps its own concrete, synchronous
+`__len__`/`__contains__` in addition, for any non-polymorphic caller that
+only ever holds this concrete class (same precedent as
+InMemoryPendingChallengeCache in stls_core_identity_challenge_cache.py).
+RedisSessionCache has no `__len__`/`__contains__` at all — only the
+async `size()`/`has()` above.
+
+This is a breaking change to a public interface, released as a patch
+(not minor) — same precedent as #105's identical-category change to
+PendingChallengeCacheBase.
 """
 
 from __future__ import annotations
@@ -146,7 +180,7 @@ class SessionCacheBase(ABC):
     """
 
     @abstractmethod
-    def put(self, session_id: str, kid: str, session_key: bytes) -> None:
+    async def put(self, session_id: str, kid: str, session_key: bytes) -> None:
         """
         Registers a new STLS session after a completed handshake.
 
@@ -159,7 +193,7 @@ class SessionCacheBase(ABC):
         """
 
     @abstractmethod
-    def get(self, session_id: str) -> Optional[StlsTransport]:
+    async def get(self, session_id: str) -> Optional[StlsTransport]:
         """
         Retrieves the transport for an active session.
 
@@ -168,18 +202,23 @@ class SessionCacheBase(ABC):
         """
 
     @abstractmethod
-    def remove(self, session_id: str) -> bool:
+    async def remove(self, session_id: str) -> bool:
         """Explicitly removes a session. Returns True if it existed."""
 
     @abstractmethod
-    def purge_expired(self) -> int:
+    async def purge_expired(self) -> int:
         """Removes expired sessions. Returns the number removed."""
 
     @abstractmethod
-    def __len__(self) -> int: ...
+    async def size(self) -> int:
+        """Number of sessions currently tracked. Diagnostics only."""
 
     @abstractmethod
-    def __contains__(self, session_id: str) -> bool: ...
+    async def has(self, session_id: str) -> bool:
+        """Whether session_id is currently tracked (not expired) — must
+        agree with get(): never True for a session_id get() would
+        refuse to return. Unlike get(), never mutates or refreshes
+        anything — diagnostics only."""
 
 
 # ---------------------------------------------------------------------------
@@ -224,7 +263,7 @@ class InMemorySessionCache(SessionCacheBase):
             self._max_size, self._ttl, self._max_age,
         )
 
-    def put(self, session_id: str, kid: str, session_key: bytes) -> None:
+    async def put(self, session_id: str, kid: str, session_key: bytes) -> None:
         now = time.monotonic()
         transport = StlsTransport(session_key=session_key, session_id=session_id)
 
@@ -250,7 +289,7 @@ class InMemorySessionCache(SessionCacheBase):
         self._store.move_to_end(session_id)
         logger.debug("InMemorySessionCache.put: nuova sessione %s kid=%s", session_id, kid)
 
-    def get(self, session_id: str) -> Optional[StlsTransport]:
+    async def get(self, session_id: str) -> Optional[StlsTransport]:
         entry = self._store.get(session_id)
         if entry is None:
             return None
@@ -279,14 +318,14 @@ class InMemorySessionCache(SessionCacheBase):
         self._store[session_id] = (transport, kid, now, created_at)
         return transport
 
-    def remove(self, session_id: str) -> bool:
+    async def remove(self, session_id: str) -> bool:
         if session_id in self._store:
             del self._store[session_id]
             logger.debug("InMemorySessionCache.remove: %s", session_id)
             return True
         return False
 
-    def purge_expired(self) -> int:
+    async def purge_expired(self) -> int:
         now = time.monotonic()
         expired = [
             sid for sid, (_, __, last, created_at) in self._store.items()
@@ -302,10 +341,34 @@ class InMemorySessionCache(SessionCacheBase):
             )
         return len(expired)
 
+    async def size(self) -> int:
+        return len(self._store)
+
+    async def has(self, session_id: str) -> bool:
+        """Non-mutating: unlike get(), never evicts or refreshes the
+        entry — just answers the question. Must still apply the same
+        TTL/max-age expiry rules get() does, or it would say True for
+        a session get() would already refuse to return (external
+        review finding, 2026-12)."""
+        entry = self._store.get(session_id)
+        if entry is None:
+            return False
+        _, __, last_access, created_at = entry
+        now = time.monotonic()
+        if now - last_access > self._ttl:
+            return False
+        if self._max_age > 0 and now - created_at > self._max_age:
+            return False
+        return True
+
     def __len__(self) -> int:
+        """Concrete, synchronous convenience — not part of
+        SessionCacheBase (Python has no async protocol for `len()`).
+        For callers that only ever hold this concrete class."""
         return len(self._store)
 
     def __contains__(self, session_id: str) -> bool:
+        """Same convenience as __len__ above — not polymorphic."""
         return session_id in self._store
 
     def __repr__(self) -> str:
@@ -370,14 +433,17 @@ class RedisSessionCache(SessionCacheBase):
         max_age_seconds: int = 0,
     ) -> None:
         try:
-            import redis as redis_lib
+            from redis.asyncio import Redis
         except ImportError as exc:
             raise ImportError(
                 "redis>=7.4.0 is required for SESSION_CACHE_BACKEND=redis. "
                 "Install it with: pip install 'redis>=7.4.0'"
             ) from exc
 
-        self._r = redis_lib.Redis.from_url(redis_url, decode_responses=True)
+        # Construction itself is synchronous/non-blocking — redis.asyncio.Redis
+        # connects lazily on the first real command, same as the synchronous
+        # client did before, so __init__ doesn't need to be (and isn't) async.
+        self._r = Redis.from_url(redis_url, decode_responses=True)
         self._prefix = prefix
         self._ttl = ttl_seconds
         self._max_age = max_age_seconds
@@ -397,7 +463,7 @@ class RedisSessionCache(SessionCacheBase):
     def _key(self, session_id: str) -> str:
         return f"{self._prefix}:{session_id}"
 
-    def put(self, session_id: str, kid: str, session_key: bytes) -> None:
+    async def put(self, session_id: str, kid: str, session_key: bytes) -> None:
         # Derives the AES/HMAC keys once and discards session_key — only
         # the derived keys below are ever written to Redis (issue #20).
         derived = StlsTransport.derive_keys(session_key)
@@ -415,15 +481,15 @@ class RedisSessionCache(SessionCacheBase):
             if self._cipher is not None
             else payload.decode("utf-8")
         )
-        self._r.set(self._key(session_id), value, ex=self._ttl)
+        await self._r.set(self._key(session_id), value, ex=self._ttl)
         logger.debug(
             "RedisSessionCache.put: session_id=%s kid=%s ttl=%ds",
             session_id, kid, self._ttl,
         )
 
-    def get(self, session_id: str) -> Optional[StlsTransport]:
+    async def get(self, session_id: str) -> Optional[StlsTransport]:
         # GETEX: returns the value AND renews the TTL (sliding idle timeout)
-        raw = self._r.getex(self._key(session_id), ex=self._ttl)
+        raw = await self._r.getex(self._key(session_id), ex=self._ttl)
         if raw is None:
             logger.debug("RedisSessionCache.get: %s non trovata", session_id)
             return None
@@ -448,7 +514,7 @@ class RedisSessionCache(SessionCacheBase):
             created_at = data.get("created_at")
             age = time.time() - created_at if created_at is not None else 0.0
             if age > self._max_age:
-                self._r.delete(self._key(session_id))
+                await self._r.delete(self._key(session_id))
                 logger.info(
                     "RedisSessionCache: sessione %s scaduta per max-age (max_age=%ds, eta'=%.0fs)",
                     session_id, self._max_age, age,
@@ -457,23 +523,44 @@ class RedisSessionCache(SessionCacheBase):
 
         return StlsTransport.from_derived_keys(derived, session_id=session_id)
 
-    def remove(self, session_id: str) -> bool:
-        deleted = self._r.delete(self._key(session_id))
+    async def remove(self, session_id: str) -> bool:
+        deleted = await self._r.delete(self._key(session_id))
         if deleted:
             logger.debug("RedisSessionCache.remove: %s", session_id)
         return bool(deleted)
 
-    def purge_expired(self) -> int:
+    async def purge_expired(self) -> int:
         # Redis handles eviction automatically via TTL.
         # This method is a no-op, kept for interface compatibility.
         return 0
 
-    def __len__(self) -> int:
+    async def size(self) -> int:
         # KEYS is O(N) — acceptable for diagnostics, not for the hot path.
-        return len(self._r.keys(f"{self._prefix}:*"))
+        return len(await self._r.keys(f"{self._prefix}:*"))
 
-    def __contains__(self, session_id: str) -> bool:
-        return bool(self._r.exists(self._key(session_id)))
+    async def has(self, session_id: str) -> bool:
+        """Non-mutating: unlike get() (GETEX), never renews the TTL —
+        just answers the question, via a plain GET. EXISTS alone isn't
+        enough: Redis's own TTL evicts a session past its idle window,
+        but max_age is an application-level check get() applies on
+        read, which EXISTS knows nothing about — so EXISTS could say
+        True for a session get() would already refuse to return
+        (external review finding, 2026-12). A malformed/undecryptable
+        entry is treated as absent, same as get() does."""
+        raw = await self._r.get(self._key(session_id))
+        if raw is None:
+            return False
+        if self._max_age <= 0:
+            return True
+        try:
+            payload = self._cipher.open(base64.b64decode(raw)) if self._cipher is not None else raw.encode("utf-8")
+            data = json.loads(payload)
+        except Exception:
+            return False
+        created_at = data.get("created_at")
+        if created_at is None:
+            return True
+        return (time.time() - created_at) <= self._max_age
 
     def __repr__(self) -> str:
         return (

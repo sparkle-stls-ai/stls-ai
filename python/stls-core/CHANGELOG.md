@@ -7,6 +7,62 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.1.17] — 2026-12-13
+
+### Fixed
+- `RedisSessionCache` now uses `redis.asyncio`, not the synchronous
+  `redis-py` client (issue #115, same bug class as #105's
+  `RedisPendingChallengeCache` fix, explicitly tracked as the pending
+  follow-up in that version's own CHANGELOG entry above) — the
+  synchronous client's `set()`/`getex()`/`delete()`/`keys()` calls are
+  real blocking network I/O, previously invoked un-awaited from
+  `perform_handshake()`/`perform_pqc_handshake()`
+  (`stls_core_handshake.py`/`stls_core_handshake_pqc.py`),
+  `StlsMcpMiddleware._handle_http()`, and
+  `SecureA2AHTTPMiddleware.get_transport()`, blocking the whole event
+  loop for the duration of each Redis round trip — not just the
+  request in flight.
+  - `SessionCacheBase.put()`/`get()`/`remove()`/`purge_expired()` are
+    now `async def` on both backends (`InMemorySessionCache` too, for
+    interface uniformity — Python has no `await`-tolerant syntax for
+    mixing sync and async implementations of the same interface).
+  - `SessionCacheBase.__len__`/`__contains__` are dropped from the ABC
+    — Python has no async protocol for either dunder — replaced by
+    `async def size()`/`async def has(session_id)`, matching the
+    naming `node/stls-core`'s own `session.ts` already used
+    (`size(): Promise<number>`, `has(): Promise<boolean>`).
+    `InMemorySessionCache` keeps its own concrete, synchronous
+    `__len__`/`__contains__` in addition, for any non-polymorphic
+    caller that only ever holds this concrete class (same precedent as
+    `InMemoryPendingChallengeCache`'s `__len__` in #105).
+    `RedisSessionCache` has no `__len__`/`__contains__` at all, only
+    the async `size()`/`has()` above.
+  - `stls-a2a`'s `SecureA2AHTTPMiddleware.get_transport()` is now
+    `async def` — its two call sites were already inside `async def`
+    functions, so this doesn't propagate any further up the call
+    chain.
+  - A breaking change to a public interface, released as a patch — same
+    precedent as #105's identical-category change to
+    `PendingChallengeCacheBase`.
+- **`SessionCacheBase.has()` could say `True` for a session `get()`
+  would already refuse to return** (found by external review, before
+  this release ever went out): `InMemorySessionCache.has()` checked
+  only dict membership; `RedisSessionCache.has()` checked only
+  `EXISTS` — neither applied the TTL/max-age expiry rules `get()`
+  does. A session past its absolute `SESSION_KEY_MAX_AGE_SECONDS`
+  (issue #6), checked by `has()` before anything else ever calls
+  `get()` on it, would incorrectly read as still tracked (Redis's own
+  idle-TTL hasn't necessarily fired by then, and the in-memory dict
+  entry is never proactively evicted). Both now replicate `get()`'s
+  own expiry checks, non-mutating (no eviction, no TTL renewal) — pure
+  reads, as a diagnostics-only method should be. No production call
+  site is affected (`has()` is not called anywhere outside tests
+  today), but the public contract is now actually honored. Regression
+  tests added for both backends (M17/R22,
+  `test_stls_core_session_cache.py`).
+
+---
+
 ## [0.1.16] — 2026-12-12
 
 ### Added

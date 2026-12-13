@@ -753,7 +753,7 @@ class TestPerformPQCHandshake:
         cache = InMemorySessionCache()
         resp = await perform_pqc_handshake(req, cache)
         assert resp.session_id in cache
-        assert cache.get(resp.session_id) is not None
+        assert await cache.get(resp.session_id) is not None
 
     @pytest.mark.asyncio
     async def test_session_id_and_kid_are_uuids(self) -> None:
@@ -973,7 +973,7 @@ class TestRoundTrip:
         client_key, nonce, resp, cache = await self._full_handshake(cache)
 
         # Recupera la session_key server-side dal transport in cache
-        server_transport = cache.get(resp.session_id)
+        server_transport = await cache.get(resp.session_id)
         assert server_transport is not None
 
         # Ri-cifra con la client_key e decifra con il server transport
@@ -1010,7 +1010,7 @@ class TestRoundTrip:
         client_key, nonce, resp, cache = await self._full_handshake(cache)
 
         client_t = StlsTransport(client_key, resp.session_id)
-        server_t = cache.get(resp.session_id)
+        server_t = await cache.get(resp.session_id)
 
         # Client cifra → Server decifra
         msg_c2s = b'{"role": "user", "content": "hello"}'
@@ -1030,7 +1030,7 @@ class TestRoundTrip:
         client_key, _, resp, cache = await self._full_handshake(cache)
 
         client_t = StlsTransport(client_key, resp.session_id)
-        server_t = cache.get(resp.session_id)
+        server_t = await cache.get(resp.session_id)
 
         for i in range(10):
             msg = f"message_{i}".encode()

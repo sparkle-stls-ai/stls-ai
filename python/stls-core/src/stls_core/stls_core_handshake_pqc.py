@@ -409,7 +409,7 @@ async def perform_pqc_handshake(
 
     # ── 7. Register the session in the cache ──────────────────────────────────
     try:
-        session_cache.put(session_id, kid, session_key)
+        await session_cache.put(session_id, kid, session_key)
     except Exception as exc:
         raise PQCHandshakeError(f"Error registering the session in the cache: {exc}") from exc
 

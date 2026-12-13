@@ -93,7 +93,7 @@ def _build_test_app() -> FastAPI:
         if not session_id:
             raise HTTPException(status_code=400, detail=f"Header {HEADER_SESSION_ID} mancante")
 
-        transport = app.state.session_cache.get(session_id)
+        transport = await app.state.session_cache.get(session_id)
         if transport is None:
             raise HTTPException(status_code=401, detail="Sessione non valida o scaduta")
 

@@ -276,7 +276,7 @@ async def perform_handshake(
     # and builds the StlsTransport internally — needed for Redis serialization
     # (InMemorySessionCache and RedisSessionCache share the same API).
     try:
-        session_cache.put(session_id, kid, session_key)
+        await session_cache.put(session_id, kid, session_key)
     except Exception as exc:
         raise HandshakeError(
             f"Error registering the session in the cache: {exc}"
@@ -286,7 +286,7 @@ async def perform_handshake(
         "Handshake completed: session_id=%s kid=%s client_id=%s "
         "key_len=%d cache_size=%d",
         session_id, kid, request.client_id,
-        len(session_key), len(session_cache),
+        len(session_key), await session_cache.size(),
     )
 
     return response

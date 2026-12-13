@@ -20,9 +20,20 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { gzipSync } from "node:zlib";
 import { createClient } from "redis";
-import { StatusListManager, fetchStatusBit, isPublicAddress, assertHostResolvesToPublicAddress } from "../src/status.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import {
+  StatusListManager,
+  fetchStatusBit,
+  fetchRemoteCredentialStatus,
+  isPublicAddress,
+  assertHostResolvesToPublicAddress,
+  type StatusListKeyResolver,
+} from "../src/status.js";
+import { signCredentialPayload } from "../src/signing.js";
+import { toPydanticIsoString, type CredentialProof, type StatusListCredential, type VerifiableCredential } from "../src/models.js";
 
 const SAFE_URL = "https://example.com/status-list";
+const VM_ID = "did:web:ga.example#key-1";
 
 class FakeClientRequest extends EventEmitter {
   destroy(): void {}
@@ -51,6 +62,34 @@ function fakeRequestFn(statusCode: number, body: Buffer | Buffer[]) {
 
 function gzipBase64(buf: Buffer): string {
   return gzipSync(buf).toString("base64url");
+}
+
+/** Builds a genuinely signed StatusListCredential body, as a fakeRequestFn's response (issue #113). */
+function signedStatusListBody(options: {
+  signingKey: Uint8Array;
+  encodedList: string;
+  validFrom?: Date;
+  verificationMethod?: string;
+}): Buffer {
+  const withoutProof: Omit<StatusListCredential, "proof"> = {
+    "@context": ["https://www.w3.org/ns/credentials/v2"],
+    id: SAFE_URL,
+    type: ["VerifiableCredential", "BitstringStatusListCredential"],
+    issuer: "did:web:ga.example",
+    validFrom: toPydanticIsoString(options.validFrom ?? new Date()),
+    statusPurpose: "revocation",
+    encodedList: options.encodedList,
+  };
+  const proofValue = signCredentialPayload(withoutProof, options.signingKey);
+  const proof: CredentialProof = {
+    type: "DataIntegrityProof",
+    cryptosuite: "eddsa-jcs-2022",
+    created: toPydanticIsoString(new Date()),
+    verificationMethod: options.verificationMethod ?? VM_ID,
+    proofPurpose: "assertionMethod",
+    proofValue,
+  };
+  return Buffer.from(JSON.stringify({ ...withoutProof, proof }));
 }
 
 // --- fetchStatusBit() SSRF-guard tests (issue #101) — always run ------
@@ -138,6 +177,107 @@ function gzipBase64(buf: Buffer): string {
   assert.equal(await fetchStatusBit(SAFE_URL, 6, { requestFn }), false);
   assert.equal(await fetchStatusBit(SAFE_URL, 9999, { requestFn }), false);
   console.log("OK: T17 fetchStatusBit() decodes set/unset/out-of-range bits via faked transport");
+}
+
+// --- fetchStatusBit()/fetchRemoteCredentialStatus() keyResolver — authenticated fetch (issue #113) ---
+
+const signerKey = ed25519.keygen();
+const otherKey = ed25519.keygen();
+const trustedResolver: StatusListKeyResolver = async (vmId) => (vmId === VM_ID ? signerKey.publicKey : null);
+
+function bitSetRaw(): Buffer {
+  const raw = Buffer.alloc(1, 0);
+  raw[0] |= 1 << (7 - 5); // bit 5 set
+  return raw;
+}
+
+// T18 — fetchStatusBit() with keyResolver accepts a genuine signature
+{
+  const encodedList = gzipBase64(bitSetRaw());
+  const body = signedStatusListBody({ signingKey: signerKey.secretKey, encodedList });
+  const requestFn = fakeRequestFn(200, body);
+  assert.equal(await fetchStatusBit(SAFE_URL, 5, { requestFn, keyResolver: trustedResolver }), true);
+  assert.equal(await fetchStatusBit(SAFE_URL, 6, { requestFn, keyResolver: trustedResolver }), false);
+  console.log("OK: T18 fetchStatusBit() with keyResolver accepts a genuine signature");
+}
+
+// T19 — fetchStatusBit() with keyResolver rejects an unsigned document
+{
+  const encodedList = gzipBase64(bitSetRaw());
+  const requestFn = fakeRequestFn(200, Buffer.from(JSON.stringify({ encodedList })));
+  await assert.rejects(() => fetchStatusBit(SAFE_URL, 5, { requestFn, keyResolver: trustedResolver }));
+  console.log("OK: T19 fetchStatusBit() with keyResolver rejects an unsigned document");
+}
+
+// T20 — fetchStatusBit() with keyResolver rejects an unknown signer
+{
+  const encodedList = gzipBase64(bitSetRaw());
+  const body = signedStatusListBody({ signingKey: signerKey.secretKey, encodedList, verificationMethod: "did:web:someone-else#key-1" });
+  const requestFn = fakeRequestFn(200, body);
+  await assert.rejects(() => fetchStatusBit(SAFE_URL, 5, { requestFn, keyResolver: trustedResolver }));
+  console.log("OK: T20 fetchStatusBit() with keyResolver rejects an unknown signer");
+}
+
+// T21 — fetchStatusBit() with keyResolver rejects a wrong key
+{
+  const encodedList = gzipBase64(bitSetRaw());
+  const body = signedStatusListBody({ signingKey: otherKey.secretKey, encodedList }); // signed with the WRONG key, under VM_ID
+  const requestFn = fakeRequestFn(200, body);
+  await assert.rejects(() => fetchStatusBit(SAFE_URL, 5, { requestFn, keyResolver: trustedResolver }));
+  console.log("OK: T21 fetchStatusBit() with keyResolver rejects a wrong key");
+}
+
+// T22 — fetchStatusBit() with keyResolver rejects tampered bits (genuine
+// signature, but encodedList swapped out after signing)
+{
+  const signedEncodedList = gzipBase64(bitSetRaw());
+  const body = signedStatusListBody({ signingKey: signerKey.secretKey, encodedList: signedEncodedList });
+  const tampered = JSON.parse(body.toString("utf-8"));
+  tampered.encodedList = gzipBase64(Buffer.alloc(1, 0xff)); // different bits, same proof
+  const requestFn = fakeRequestFn(200, Buffer.from(JSON.stringify(tampered)));
+  await assert.rejects(() => fetchStatusBit(SAFE_URL, 5, { requestFn, keyResolver: trustedResolver }));
+  console.log("OK: T22 fetchStatusBit() with keyResolver rejects tampered bits");
+}
+
+// T23 — fetchStatusBit() WITHOUT keyResolver ignores the signature entirely (unchanged default)
+{
+  const encodedList = gzipBase64(bitSetRaw());
+  const body = signedStatusListBody({ signingKey: otherKey.secretKey, encodedList }); // signed by an untrusted key
+  const requestFn = fakeRequestFn(200, body);
+  assert.equal(await fetchStatusBit(SAFE_URL, 5, { requestFn }), true);
+  console.log("OK: T23 fetchStatusBit() without keyResolver ignores signature entirely");
+}
+
+// T24 — fetchRemoteCredentialStatus() uses the issuer's signed validFrom when verified
+{
+  const encodedList = gzipBase64(bitSetRaw());
+  const oldValidFrom = new Date(Date.now() - 60 * 60 * 1000); // 1h in the past
+  const body = signedStatusListBody({ signingKey: signerKey.secretKey, encodedList, validFrom: oldValidFrom });
+  const requestFn = fakeRequestFn(200, body);
+  const credential = {
+    credentialStatus: { statusListCredential: SAFE_URL, statusListIndex: 5 },
+  } as VerifiableCredential;
+  const { fetchTime, isRevoked } = await fetchRemoteCredentialStatus(credential, {
+    requestFn,
+    keyResolver: trustedResolver,
+  });
+  assert.equal(isRevoked, true);
+  assert.equal(fetchTime.toISOString(), oldValidFrom.toISOString());
+  console.log("OK: T24 fetchRemoteCredentialStatus() uses issuer's signed validFrom when verified");
+}
+
+// T25 — fetchRemoteCredentialStatus() WITHOUT keyResolver uses now() (unchanged default)
+{
+  const encodedList = gzipBase64(bitSetRaw());
+  const requestFn = fakeRequestFn(200, Buffer.from(JSON.stringify({ encodedList })));
+  const credential = {
+    credentialStatus: { statusListCredential: SAFE_URL, statusListIndex: 5 },
+  } as VerifiableCredential;
+  const before = Date.now();
+  const { fetchTime, isRevoked } = await fetchRemoteCredentialStatus(credential, { requestFn });
+  assert.equal(isRevoked, true);
+  assert.ok(fetchTime.getTime() >= before);
+  console.log("OK: T25 fetchRemoteCredentialStatus() without keyResolver uses now()");
 }
 
 const url = process.env.TEST_REDIS_URL;

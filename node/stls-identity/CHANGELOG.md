@@ -9,6 +9,42 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.14] — 2026-12-13
+
+1:1 port of `python/stls-identity` 0.1.14 (issue #113, security):
+closes the part deferred from #101/0.1.13 — authenticated status-list
+freshness.
+
+### Fixed
+
+- **A published `StatusListCredential` was never signed, and
+  "freshness" meant this process's own fetch-time clock, not anything
+  the issuer attested to.** A compromised or spoofed status-list host
+  could serve a stale or doctored bitstring and have it trusted at
+  face value. `fetchStatusBit()` and `fetchRemoteCredentialStatus()`
+  gain an opt-in `keyResolver` option
+  (`StatusListKeyResolver = (verificationMethodId: string) => Promise<Uint8Array | null>`):
+  when given, the status list is fetched AS a `StatusListCredential`,
+  its signature verified (via the already-generic
+  `verifyCredentialSignature()` from `signing.ts`) before any bit is
+  trusted, and the returned freshness timestamp is the credential's
+  own signed `validFrom` instead of `new Date()`. An unsigned,
+  unknown-signer, wrong-key, or tampered-after-signing document throws
+  instead of being trusted. Omitting `keyResolver` (the default) keeps
+  the exact pre-#113 behavior.
+- **`requestPresentationVerifierFromEnv()`** now passes a
+  `keyResolver` wired to the same trusted Governing Authority key
+  already used for `NetworkAuthorityCredential`/`OperationalCredential`
+  verification — every caller of this convenience wrapper gets the
+  authenticated status-list path by default.
+- **`fetchStatusBit()`/`fetchRemoteCredentialStatus()`'s
+  `keyResolver` left undefined was a silent fallback to the
+  unauthenticated path** (found by external review, before this
+  release ever went out). Reframed in both doc comments as the
+  explicit LEGACY, UNAUTHENTICATED path, and every call on that path
+  now logs a `console.warn` — no behavior change, just no longer
+  silent.
+
 ## [0.1.13] — 2026-12-12
 
 1:1 port of `python/stls-identity` 0.1.13 (issue #101, security, parts

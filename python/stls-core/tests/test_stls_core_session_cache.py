@@ -3,6 +3,13 @@ test_stls_core_session_cache.py
 ---------------------------------
 Suite di test per SessionCacheBase e le sue implementazioni.
 
+Issue #115: put()/get()/remove()/purge_expired() are now `async def` on
+both backends, and __len__/__contains__ are replaced by async size()/
+has() in the ABC (InMemorySessionCache additionally keeps its own
+concrete, synchronous __len__/__contains__ — see M11). RedisSessionCache
+now runs on fakeredis's ASYNC server (FakeAsyncRedis), matching the real
+class's redis.asyncio client.
+
 Copertura:
 
   InMemorySessionCache
@@ -17,14 +24,14 @@ Copertura:
   M08 — remove elimina la sessione, restituisce True
   M09 — remove su sessione inesistente restituisce False
   M10 — purge_expired rimuove solo le sessioni scadute
-  M11 — __len__ e __contains__ corretti
+  M11 — size()/has() (async) e __len__/__contains__ (sync convenience) corretti
   M12 — kid conservato e recuperabile tramite accesso interno
   M13 — max_age=0 (default): no absolute expiry
   M14 — max-age expired: get returns None
   M15 — an update put() does not reset the max-age clock
   M16 — max-age does not renew on access (unlike the idle TTL)
 
-  RedisSessionCache  (fakeredis — nessun Redis reale richiesto)
+  RedisSessionCache  (fakeredis ASYNC — nessun Redis reale richiesto)
   ──────────────────────────────────────────────────────────────
   R01 — put registra la sessione in Redis con TTL corretto
   R02 — get restituisce uno StlsTransport valido
@@ -35,7 +42,7 @@ Copertura:
   R07 — remove elimina la sessione da Redis
   R08 — remove su sessione inesistente restituisce False
   R09 — purge_expired è no-op (Redis gestisce TTL nativamente)
-  R10 — __contains__ corretto
+  R10 — has() corretto
   R11 — kid correttamente serializzato e conservato nel payload JSON
   R12 — sessione scaduta (TTL Redis) non trovata
   R13 — no collisione tra sessioni diverse sullo stesso Redis
@@ -113,13 +120,16 @@ def make_redis_cache(
     max_age_seconds: int = 0,
     cipher=None,
 ) -> RedisSessionCache:
-    """Costruisce un RedisSessionCache collegato a un fakeredis server.
+    """Costruisce un RedisSessionCache collegato a un fakeredis ASYNC server,
+    bypassando __init__'s real `from redis.asyncio import Redis` (same
+    pattern as test_stls_core_identity_challenge_cache_redis.py's
+    make_cache).
 
     cipher=None (default) matches the no-KEK fallback (plaintext JSON);
     pass an AtRestCipher to test the encryption-at-rest path (issue #20).
     """
     cache = RedisSessionCache.__new__(RedisSessionCache)
-    cache._r = fakeredis.FakeRedis(server=server, decode_responses=True)
+    cache._r = fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
     cache._prefix = prefix
     cache._ttl = ttl_seconds
     cache._max_age = max_age_seconds
@@ -162,223 +172,250 @@ def rcache(rserver):
 
 class TestInMemorySessionCache:
 
-    def test_m01_put_get_returns_transport(self, mem_cache):
+    async def test_m01_put_get_returns_transport(self, mem_cache):
         """M01 — put + get restituisce uno StlsTransport valido."""
-        mem_cache.put(SID1, KID1, KEY1)
-        result = mem_cache.get(SID1)
+        await mem_cache.put(SID1, KID1, KEY1)
+        result = await mem_cache.get(SID1)
         assert result is not None
         assert isinstance(result, StlsTransport)
 
-    def test_m02_get_missing_returns_none(self, mem_cache):
+    async def test_m02_get_missing_returns_none(self, mem_cache):
         """M02 — get su sessione inesistente restituisce None."""
-        assert mem_cache.get("non-esiste") is None
+        assert await mem_cache.get("non-esiste") is None
 
-    def test_m03_transport_encrypt_decrypt_roundtrip(self, mem_cache):
+    async def test_m03_transport_encrypt_decrypt_roundtrip(self, mem_cache):
         """M03 — il transport ricostruito cifra e decifra correttamente."""
-        mem_cache.put(SID1, KID1, KEY1)
-        transport = mem_cache.get(SID1)
+        await mem_cache.put(SID1, KID1, KEY1)
+        transport = await mem_cache.get(SID1)
         assert encrypt_decrypt_roundtrip(transport, SID1)
 
-    def test_m04_put_updates_existing(self, mem_cache):
+    async def test_m04_put_updates_existing(self, mem_cache):
         """M04 — put aggiorna la sessione esistente senza duplicati."""
-        mem_cache.put(SID1, KID1, KEY1)
-        mem_cache.put(SID1, KID2, KEY2)  # sovrascrive
-        assert len(mem_cache) == 1
-        assert mem_cache.get(SID1) is not None
+        await mem_cache.put(SID1, KID1, KEY1)
+        await mem_cache.put(SID1, KID2, KEY2)  # sovrascrive
+        assert await mem_cache.size() == 1
+        assert await mem_cache.get(SID1) is not None
 
-    def test_m05_ttl_expiry(self):
+    async def test_m05_ttl_expiry(self):
         """M05 — TTL scaduto: get restituisce None."""
         cache = InMemorySessionCache(max_size=10, ttl_seconds=1)
-        cache.put(SID1, KID1, KEY1)
-        assert cache.get(SID1) is not None
+        await cache.put(SID1, KID1, KEY1)
+        assert await cache.get(SID1) is not None
         time.sleep(1.1)
-        assert cache.get(SID1) is None
+        assert await cache.get(SID1) is None
 
-    def test_m06_ttl_sliding(self):
+    async def test_m06_ttl_sliding(self):
         """M06 — TTL sliding: get rinnova il TTL (sessione vive se usata)."""
         cache = InMemorySessionCache(max_size=10, ttl_seconds=1)
-        cache.put(SID1, KID1, KEY1)
+        await cache.put(SID1, KID1, KEY1)
         # Accedi ripetutamente prima della scadenza
         for _ in range(3):
             time.sleep(0.4)
-            result = cache.get(SID1)
+            result = await cache.get(SID1)
             assert result is not None, "Sessione scaduta prematuramente"
         # Lascia scadere
         time.sleep(1.1)
-        assert cache.get(SID1) is None
+        assert await cache.get(SID1) is None
 
-    def test_m07_lru_eviction(self):
+    async def test_m07_lru_eviction(self):
         """M07 — eviction LRU: sessione meno usata espulsa quando cache è piena."""
         cache = InMemorySessionCache(max_size=3, ttl_seconds=60)
-        cache.put(SID1, KID1, KEY1)
-        cache.put(SID2, KID2, KEY2)
-        cache.put(SID3, KID3, KEY3)
+        await cache.put(SID1, KID1, KEY1)
+        await cache.put(SID2, KID2, KEY2)
+        await cache.put(SID3, KID3, KEY3)
 
         # Accedo SID1 per renderlo MRU
-        cache.get(SID1)
+        await cache.get(SID1)
 
         # Inserisco SID3: SID2 è LRU → espulso
-        cache.put("sid4", "kid4", b"\x04" * 32)
+        await cache.put("sid4", "kid4", b"\x04" * 32)
 
-        assert cache.get(SID1) is not None  # MRU → sopravvive
-        assert cache.get(SID2) is None       # LRU → espulso
-        assert cache.get(SID3) is not None
-        assert cache.get("sid4") is not None
+        assert await cache.get(SID1) is not None  # MRU → sopravvive
+        assert await cache.get(SID2) is None       # LRU → espulso
+        assert await cache.get(SID3) is not None
+        assert await cache.get("sid4") is not None
 
-    def test_m08_remove(self, mem_cache):
+    async def test_m08_remove(self, mem_cache):
         """M08 — remove elimina la sessione, restituisce True."""
-        mem_cache.put(SID1, KID1, KEY1)
-        assert mem_cache.remove(SID1) is True
-        assert mem_cache.get(SID1) is None
+        await mem_cache.put(SID1, KID1, KEY1)
+        assert await mem_cache.remove(SID1) is True
+        assert await mem_cache.get(SID1) is None
 
-    def test_m09_remove_missing(self, mem_cache):
+    async def test_m09_remove_missing(self, mem_cache):
         """M09 — remove su sessione inesistente restituisce False."""
-        assert mem_cache.remove("non-esiste") is False
+        assert await mem_cache.remove("non-esiste") is False
 
-    def test_m10_purge_expired(self):
+    async def test_m10_purge_expired(self):
         """M10 — purge_expired rimuove solo le sessioni scadute."""
         cache = InMemorySessionCache(max_size=10, ttl_seconds=1)
-        cache.put(SID1, KID1, KEY1)
-        cache.put(SID2, KID2, KEY2)
+        await cache.put(SID1, KID1, KEY1)
+        await cache.put(SID2, KID2, KEY2)
         time.sleep(1.1)
-        cache.put(SID3, KID3, KEY3)  # fresca
+        await cache.put(SID3, KID3, KEY3)  # fresca
 
-        removed = cache.purge_expired()
+        removed = await cache.purge_expired()
         assert removed == 2
-        assert cache.get(SID1) is None
-        assert cache.get(SID2) is None
-        assert cache.get(SID3) is not None
+        assert await cache.get(SID1) is None
+        assert await cache.get(SID2) is None
+        assert await cache.get(SID3) is not None
 
-    def test_m11_len_and_contains(self, mem_cache):
-        """M11 — __len__ e __contains__ corretti."""
+    async def test_m11_size_and_has(self, mem_cache):
+        """M11 — size()/has() (async) e __len__/__contains__ (sync convenience) corretti."""
+        assert await mem_cache.size() == 0
         assert len(mem_cache) == 0
+        assert not await mem_cache.has(SID1)
         assert SID1 not in mem_cache
-        mem_cache.put(SID1, KID1, KEY1)
+
+        await mem_cache.put(SID1, KID1, KEY1)
+        assert await mem_cache.size() == 1
         assert len(mem_cache) == 1
+        assert await mem_cache.has(SID1)
         assert SID1 in mem_cache
-        mem_cache.remove(SID1)
+
+        await mem_cache.remove(SID1)
+        assert await mem_cache.size() == 0
         assert len(mem_cache) == 0
+        assert not await mem_cache.has(SID1)
         assert SID1 not in mem_cache
 
-    def test_m12_kid_preserved_in_internal_store(self, mem_cache):
+    async def test_m12_kid_preserved_in_internal_store(self, mem_cache):
         """M12 — kid conservato nella struttura interna."""
-        mem_cache.put(SID1, KID1, KEY1)
+        await mem_cache.put(SID1, KID1, KEY1)
         # Accede alla struttura interna per verificare che kid sia salvato
         _transport, kid_stored, _last_access, _created_at = mem_cache._store[SID1]
         assert kid_stored == KID1
 
-    def test_m13_max_age_disabled_by_default(self, mem_cache):
+    async def test_m13_max_age_disabled_by_default(self, mem_cache):
         """M13 — max_age=0 (default): no absolute expiry, idle TTL only."""
         assert mem_cache._max_age == 0
-        mem_cache.put(SID1, KID1, KEY1)
-        assert mem_cache.get(SID1) is not None
+        await mem_cache.put(SID1, KID1, KEY1)
+        assert await mem_cache.get(SID1) is not None
 
-    def test_m14_max_age_expiry(self):
+    async def test_m14_max_age_expiry(self):
         """M14 — max-age expired: get returns None even with a generous idle TTL."""
         cache = InMemorySessionCache(max_size=10, ttl_seconds=60, max_age_seconds=1)
-        cache.put(SID1, KID1, KEY1)
-        assert cache.get(SID1) is not None
+        await cache.put(SID1, KID1, KEY1)
+        assert await cache.get(SID1) is not None
         time.sleep(1.1)
-        assert cache.get(SID1) is None
+        assert await cache.get(SID1) is None
 
-    def test_m15_max_age_not_reset_by_put_update(self):
+    async def test_m15_max_age_not_reset_by_put_update(self):
         """M15 — an update put() does NOT reset the max-age clock."""
         cache = InMemorySessionCache(max_size=10, ttl_seconds=60, max_age_seconds=1)
-        cache.put(SID1, KID1, KEY1)
+        await cache.put(SID1, KID1, KEY1)
         time.sleep(0.6)
-        cache.put(SID1, KID2, KEY2)  # idempotent "update", same session_id
+        await cache.put(SID1, KID2, KEY2)  # idempotent "update", same session_id
         time.sleep(0.6)
         # ~1.2s since the original creation, > max_age=1s
-        assert cache.get(SID1) is None
+        assert await cache.get(SID1) is None
 
-    def test_m16_max_age_not_reset_by_get(self):
+    async def test_m16_max_age_not_reset_by_get(self):
         """M16 — unlike the idle TTL, max-age does not renew on access."""
         cache = InMemorySessionCache(max_size=10, ttl_seconds=60, max_age_seconds=1)
-        cache.put(SID1, KID1, KEY1)
+        await cache.put(SID1, KID1, KEY1)
         for _ in range(3):
             time.sleep(0.4)
-            cache.get(SID1)  # repeated access, mirroring test M06 for the idle TTL
+            await cache.get(SID1)  # repeated access, mirroring test M06 for the idle TTL
         # ~1.2s since creation, despite the frequent access
-        assert cache.get(SID1) is None
+        assert await cache.get(SID1) is None
+
+    async def test_m17_has_agrees_with_get_after_max_age_expiry(self):
+        """M17 — has() must not say True for a session max-age has
+        expired, even when has() itself is the FIRST call to see it
+        (external review finding, 2026-12): before this fix, has()
+        only checked dict membership, never TTL/max-age."""
+        cache = InMemorySessionCache(max_size=10, ttl_seconds=60, max_age_seconds=1)
+        await cache.put(SID1, KID1, KEY1)
+        time.sleep(1.1)
+        assert not await cache.has(SID1)
+        assert await cache.get(SID1) is None  # get() must agree
+
+    async def test_m18_has_agrees_with_get_after_ttl_expiry(self):
+        """M18 — same as M17, for the idle TTL instead of max-age."""
+        cache = InMemorySessionCache(max_size=10, ttl_seconds=1, max_age_seconds=0)
+        await cache.put(SID1, KID1, KEY1)
+        time.sleep(1.1)
+        assert not await cache.has(SID1)
+        assert await cache.get(SID1) is None
 
 
 # ---------------------------------------------------------------------------
-# R — RedisSessionCache  (fakeredis)
+# R — RedisSessionCache  (fakeredis ASYNC)
 # ---------------------------------------------------------------------------
 
 class TestRedisSessionCache:
 
-    def test_r01_put_creates_key_with_ttl(self, rcache):
+    async def test_r01_put_creates_key_with_ttl(self, rcache):
         """R01 — put registra la sessione in Redis con TTL corretto."""
-        rcache.put(SID1, KID1, KEY1)
-        ttl = rcache._r.ttl(rcache._key(SID1))
+        await rcache.put(SID1, KID1, KEY1)
+        ttl = await rcache._r.ttl(rcache._key(SID1))
         assert 0 < ttl <= rcache._ttl
 
-    def test_r02_get_returns_transport(self, rcache):
+    async def test_r02_get_returns_transport(self, rcache):
         """R02 — get restituisce uno StlsTransport valido."""
-        rcache.put(SID1, KID1, KEY1)
-        result = rcache.get(SID1)
+        await rcache.put(SID1, KID1, KEY1)
+        result = await rcache.get(SID1)
         assert result is not None
         assert isinstance(result, StlsTransport)
 
-    def test_r03_transport_encrypt_decrypt_roundtrip(self, rcache):
+    async def test_r03_transport_encrypt_decrypt_roundtrip(self, rcache):
         """R03 — il transport ricostruito cifra e decifra correttamente."""
-        rcache.put(SID1, KID1, KEY1)
-        transport = rcache.get(SID1)
+        await rcache.put(SID1, KID1, KEY1)
+        transport = await rcache.get(SID1)
         assert encrypt_decrypt_roundtrip(transport, SID1)
 
-    def test_r04_get_missing_returns_none(self, rcache):
+    async def test_r04_get_missing_returns_none(self, rcache):
         """R04 — get su sessione inesistente restituisce None."""
-        assert rcache.get("non-esiste") is None
+        assert await rcache.get("non-esiste") is None
 
-    def test_r05_get_renews_ttl(self, rcache):
+    async def test_r05_get_renews_ttl(self, rcache):
         """R05 — get rinnova il TTL tramite GETEX (sliding idle timeout)."""
-        rcache.put(SID1, KID1, KEY1)
+        await rcache.put(SID1, KID1, KEY1)
         # Abbassa artificialmente il TTL
-        rcache._r.expire(rcache._key(SID1), 10)
-        assert rcache._r.ttl(rcache._key(SID1)) == 10
+        await rcache._r.expire(rcache._key(SID1), 10)
+        assert await rcache._r.ttl(rcache._key(SID1)) == 10
         # get() deve riportarlo a session_ttl
-        rcache.get(SID1)
-        ttl_after = rcache._r.ttl(rcache._key(SID1))
+        await rcache.get(SID1)
+        ttl_after = await rcache._r.ttl(rcache._key(SID1))
         assert ttl_after > 10
         assert ttl_after <= rcache._ttl
 
-    def test_r06_put_updates_existing(self, rcache):
+    async def test_r06_put_updates_existing(self, rcache):
         """R06 — put aggiorna la sessione esistente."""
-        rcache.put(SID1, KID1, KEY1)
-        rcache.put(SID1, KID2, KEY2)
-        result = rcache.get(SID1)
+        await rcache.put(SID1, KID1, KEY1)
+        await rcache.put(SID1, KID2, KEY2)
+        result = await rcache.get(SID1)
         assert result is not None
 
-    def test_r07_remove(self, rcache):
+    async def test_r07_remove(self, rcache):
         """R07 — remove elimina la sessione da Redis."""
-        rcache.put(SID1, KID1, KEY1)
-        assert rcache.remove(SID1) is True
-        assert rcache.get(SID1) is None
-        assert not rcache._r.exists(rcache._key(SID1))
+        await rcache.put(SID1, KID1, KEY1)
+        assert await rcache.remove(SID1) is True
+        assert await rcache.get(SID1) is None
+        assert not await rcache._r.exists(rcache._key(SID1))
 
-    def test_r08_remove_missing(self, rcache):
+    async def test_r08_remove_missing(self, rcache):
         """R08 — remove su sessione inesistente restituisce False."""
-        assert rcache.remove("non-esiste") is False
+        assert await rcache.remove("non-esiste") is False
 
-    def test_r09_purge_expired_is_noop(self, rcache):
+    async def test_r09_purge_expired_is_noop(self, rcache):
         """R09 — purge_expired è no-op (Redis gestisce TTL nativamente)."""
-        rcache.put(SID1, KID1, KEY1)
-        removed = rcache.purge_expired()
+        await rcache.put(SID1, KID1, KEY1)
+        removed = await rcache.purge_expired()
         assert removed == 0
-        assert rcache.get(SID1) is not None
+        assert await rcache.get(SID1) is not None
 
-    def test_r10_contains(self, rcache):
-        """R10 — __contains__ corretto."""
-        rcache.put(SID1, KID1, KEY1)
-        assert SID1 in rcache
-        assert SID2 not in rcache
+    async def test_r10_has(self, rcache):
+        """R10 — has() corretto."""
+        await rcache.put(SID1, KID1, KEY1)
+        assert await rcache.has(SID1)
+        assert not await rcache.has(SID2)
 
-    def test_r11_kid_serialized_in_payload(self, rcache):
+    async def test_r11_kid_serialized_in_payload(self, rcache):
         """R11 — kid correttamente serializzato e conservato nel payload JSON."""
         import json
-        rcache.put(SID1, KID1, KEY1)
-        raw = rcache._r.get(rcache._key(SID1))
+        await rcache.put(SID1, KID1, KEY1)
+        raw = await rcache._r.get(rcache._key(SID1))
         data = json.loads(raw)
         assert data["kid"] == KID1
         # The payload holds the already-derived keys, never the raw
@@ -388,31 +425,31 @@ class TestRedisSessionCache:
             "enc_aes_key", "dec_aes_key", "enc_hmac_key", "dec_hmac_key",
         }
 
-    def test_r19_raw_session_key_never_stored(self, rcache):
+    async def test_r19_raw_session_key_never_stored(self, rcache):
         """R19 — the raw session_key bytes never appear in what's written to Redis (issue #20 (a))."""
         import base64
-        rcache.put(SID1, KID1, KEY1)
-        raw = rcache._r.get(rcache._key(SID1))
+        await rcache.put(SID1, KID1, KEY1)
+        raw = await rcache._r.get(rcache._key(SID1))
         assert base64.b64encode(KEY1).decode() not in raw
 
-    def test_r20_atrest_cipher_set_seals_payload(self, rserver):
+    async def test_r20_atrest_cipher_set_seals_payload(self, rserver):
         """R20 — with a KEK configured, the stored value is opaque (not JSON) and round-trips via get() (issue #20 (b))."""
         import json
         from stls_core.stls_core_atrest import AtRestCipher
 
         cipher = AtRestCipher(kek=b"\x42" * 32, label=b"stls-core/session-cache")
         cache = make_redis_cache(rserver, cipher=cipher)
-        cache.put(SID1, KID1, KEY1)
+        await cache.put(SID1, KID1, KEY1)
 
-        raw = cache._r.get(cache._key(SID1))
+        raw = await cache._r.get(cache._key(SID1))
         with pytest.raises(json.JSONDecodeError):
             json.loads(raw)
 
-        transport = cache.get(SID1)
+        transport = await cache.get(SID1)
         assert transport is not None
         assert encrypt_decrypt_roundtrip(transport, SID1)
 
-    def test_r21_atrest_wrong_kek_fails_closed(self, rserver):
+    async def test_r21_atrest_wrong_kek_fails_closed(self, rserver):
         """R21 — a cache reading with the wrong KEK treats the entry as a miss, not a crash."""
         from stls_core.stls_core_atrest import AtRestCipher
 
@@ -422,82 +459,97 @@ class TestRedisSessionCache:
         reader = make_redis_cache(
             rserver, cipher=AtRestCipher(kek=b"\x02" * 32, label=b"stls-core/session-cache")
         )
-        writer.put(SID1, KID1, KEY1)
-        assert reader.get(SID1) is None
+        await writer.put(SID1, KID1, KEY1)
+        assert await reader.get(SID1) is None
 
-    def test_r12_expired_session_not_found(self, rserver):
+    async def test_r12_expired_session_not_found(self, rserver):
         """R12 — sessione scaduta (TTL Redis) non viene trovata."""
         cache = make_redis_cache(rserver, ttl_seconds=1)
-        cache.put(SID1, KID1, KEY1)
-        assert cache.get(SID1) is not None
+        await cache.put(SID1, KID1, KEY1)
+        assert await cache.get(SID1) is not None
         # Simula scadenza TTL forzando expire a 0
-        cache._r.expire(cache._key(SID1), 1)
+        await cache._r.expire(cache._key(SID1), 1)
         time.sleep(1.1)
-        assert cache.get(SID1) is None
+        assert await cache.get(SID1) is None
 
-    def test_r13_no_collision_between_sessions(self, rcache):
+    async def test_r13_no_collision_between_sessions(self, rcache):
         """R13 — sessioni diverse sullo stesso Redis non si contaminano."""
-        rcache.put(SID1, KID1, KEY1)
-        rcache.put(SID2, KID2, KEY2)
-        rcache.put(SID3, KID3, KEY3)
+        await rcache.put(SID1, KID1, KEY1)
+        await rcache.put(SID2, KID2, KEY2)
+        await rcache.put(SID3, KID3, KEY3)
 
-        t1 = rcache.get(SID1)
-        t2 = rcache.get(SID2)
-        t3 = rcache.get(SID3)
+        t1 = await rcache.get(SID1)
+        t2 = await rcache.get(SID2)
+        t3 = await rcache.get(SID3)
 
         # Ogni transport deve cifrare/decifrare solo con la propria chiave
         assert encrypt_decrypt_roundtrip(t1, SID1)
         assert encrypt_decrypt_roundtrip(t2, SID2)
         assert encrypt_decrypt_roundtrip(t3, SID3)
 
-    def test_r14_no_collision_with_keystore_namespace(self, rserver):
+    async def test_r14_no_collision_with_keystore_namespace(self, rserver):
         """R14 — SessionCache (stls:sc:*) e KeyStore (stls:ks:*) non si sovrappongono."""
-        r = fakeredis.FakeRedis(server=rserver, decode_responses=True)
+        r = fakeredis.FakeAsyncRedis(server=rserver, decode_responses=True)
 
         # Simula una entry del keystore
-        r.set("stls:ks:default:key:some-kid", b"\xff" * 32)
+        await r.set("stls:ks:default:key:some-kid", b"\xff" * 32)
 
         # SessionCache usa prefix stls:sc
         cache = make_redis_cache(rserver, prefix="stls:sc")
-        cache.put(SID1, KID1, KEY1)
+        await cache.put(SID1, KID1, KEY1)
 
         # La chiave del keystore non deve essere toccata
-        assert r.exists("stls:ks:default:key:some-kid")
+        assert await r.exists("stls:ks:default:key:some-kid")
         # La chiave della sessione ha il prefix corretto
-        assert r.exists(f"stls:sc:{SID1}")
+        assert await r.exists(f"stls:sc:{SID1}")
         # Nessuna sovrapposizione
-        all_keys = r.keys("*")
+        all_keys = await r.keys("*")
         sc_keys = [k for k in all_keys if k.startswith("stls:sc:")]
         ks_keys = [k for k in all_keys if k.startswith("stls:ks:")]
         assert len(sc_keys) == 1
         assert len(ks_keys) == 1
 
-    def test_r15_max_age_disabled_by_default(self, rcache):
+    async def test_r15_max_age_disabled_by_default(self, rcache):
         """R15 — max_age=0 (default): no absolute expiry, idle TTL only."""
         assert rcache._max_age == 0
-        rcache.put(SID1, KID1, KEY1)
-        assert rcache.get(SID1) is not None
+        await rcache.put(SID1, KID1, KEY1)
+        assert await rcache.get(SID1) is not None
 
-    def test_r16_max_age_expiry(self, rserver):
+    async def test_r16_max_age_expiry(self, rserver):
         """R16 — max-age expired: get returns None even with a generous idle TTL."""
         cache = make_redis_cache(rserver, ttl_seconds=300, max_age_seconds=1)
-        cache.put(SID1, KID1, KEY1)
-        assert cache.get(SID1) is not None
+        await cache.put(SID1, KID1, KEY1)
+        assert await cache.get(SID1) is not None
         time.sleep(1.1)
-        assert cache.get(SID1) is None
+        assert await cache.get(SID1) is None
         # Must also have removed the entry from Redis, not just ignored it
-        assert not cache._r.exists(cache._key(SID1))
+        assert not await cache._r.exists(cache._key(SID1))
 
-    def test_r17_max_age_not_reset_by_get(self, rserver):
+    async def test_r17_max_age_not_reset_by_get(self, rserver):
         """R17 — unlike the idle TTL (GETEX), max-age does not renew on access."""
         cache = make_redis_cache(rserver, ttl_seconds=300, max_age_seconds=1)
-        cache.put(SID1, KID1, KEY1)
+        await cache.put(SID1, KID1, KEY1)
         for _ in range(3):
             time.sleep(0.4)
-            cache.get(SID1)
-        assert cache.get(SID1) is None
+            await cache.get(SID1)
+        assert await cache.get(SID1) is None
 
-    def test_r18_max_age_no_cross_instance_coordination_needed(self, rserver):
+    async def test_r22_has_agrees_with_get_after_max_age_expiry(self, rserver):
+        """R22 — has() must not say True for a session max-age has
+        expired, even called BEFORE any get() (external review
+        finding, 2026-12): EXISTS alone doesn't know about max_age —
+        only get()'s own application-level check does. Confirms the
+        key is genuinely still present in Redis (Redis's own TTL
+        hasn't fired) before asserting has() still correctly says
+        False, so this is a real regression test, not a tautology."""
+        cache = make_redis_cache(rserver, ttl_seconds=300, max_age_seconds=1)
+        await cache.put(SID1, KID1, KEY1)
+        time.sleep(1.1)
+        assert await cache._r.exists(cache._key(SID1))
+        assert not await cache.has(SID1)
+        assert await cache.get(SID1) is None  # get() must agree
+
+    async def test_r18_max_age_no_cross_instance_coordination_needed(self, rserver):
         """
         R18 — proves the "N instances, no lock needed" claim instead of just
         asserting it: two separate RedisSessionCache instances (same Redis,
@@ -509,17 +561,17 @@ class TestRedisSessionCache:
         instance_a = make_redis_cache(rserver, ttl_seconds=300, max_age_seconds=1)
         instance_b = make_redis_cache(rserver, ttl_seconds=300, max_age_seconds=1)
 
-        instance_a.put(SID1, KID1, KEY1)
+        await instance_a.put(SID1, KID1, KEY1)
         # Both instances see the session as valid before expiry.
-        assert instance_a.get(SID1) is not None
-        assert instance_b.get(SID1) is not None
+        assert await instance_a.get(SID1) is not None
+        assert await instance_b.get(SID1) is not None
 
         time.sleep(1.1)
 
         # Both instances, independently, see it as expired — no explicit
         # coordination between instance_a and instance_b.
-        assert instance_b.get(SID1) is None
-        assert instance_a.get(SID1) is None
+        assert await instance_b.get(SID1) is None
+        assert await instance_a.get(SID1) is None
 
 
 # ---------------------------------------------------------------------------
@@ -548,7 +600,7 @@ class TestSessionCacheFactory:
             "SESSION_CACHE_REDIS_URL": "redis://localhost:6379",
         }
         with patch.dict(os.environ, env):
-            with patch("redis.Redis.from_url"):
+            with patch("redis.asyncio.Redis.from_url"):
                 cache = SessionCacheFactory.build()
         assert isinstance(cache, RedisSessionCache)
 
@@ -566,7 +618,7 @@ class TestSessionCacheFactory:
             "SESSION_CACHE_REDIS_NAMESPACE": "myapp:sessions",
         }
         with patch.dict(os.environ, env):
-            with patch("redis.Redis.from_url"):
+            with patch("redis.asyncio.Redis.from_url"):
                 cache = SessionCacheFactory.build()
         assert cache._prefix == "myapp:sessions"
 
@@ -578,7 +630,7 @@ class TestSessionCacheFactory:
             "SESSION_CACHE_TTL": "7200",
         }
         with patch.dict(os.environ, env):
-            with patch("redis.Redis.from_url"):
+            with patch("redis.asyncio.Redis.from_url"):
                 cache = SessionCacheFactory.build()
         assert cache._ttl == 7200
 
@@ -592,7 +644,7 @@ class TestSessionCacheFactory:
         # Rimuoviamo SESSION_CACHE_TTL per verificare il fallback
         with patch.dict(os.environ, env):
             os.environ.pop("SESSION_CACHE_TTL", None)
-            with patch("redis.Redis.from_url"):
+            with patch("redis.asyncio.Redis.from_url"):
                 cache = SessionCacheFactory.build()
         assert cache._ttl == 1800
 
@@ -605,7 +657,7 @@ class TestSessionCacheFactory:
             "SESSION_CACHE_BACKEND": "redis",
             "SESSION_CACHE_REDIS_URL": "redis://localhost:6379",
         }):
-            with patch("redis.Redis.from_url"):
+            with patch("redis.asyncio.Redis.from_url"):
                 redis_cache = SessionCacheFactory.build()
         assert isinstance(redis_cache, SessionCacheBase)
 
@@ -630,6 +682,6 @@ class TestSessionCacheFactory:
             "SESSION_KEY_MAX_AGE_SECONDS": "86400",
         }
         with patch.dict(os.environ, env):
-            with patch("redis.Redis.from_url"):
+            with patch("redis.asyncio.Redis.from_url"):
                 cache = SessionCacheFactory.build()
         assert cache._max_age == 86400

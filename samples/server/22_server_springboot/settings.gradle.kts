@@ -2,7 +2,7 @@ plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "0.8.0"
 }
 
-rootProject.name = "20-server-springboot"
+rootProject.name = "22-server-springboot"
 
 // Composite build: depends directly on java/stls-core's source, the
 // same spirit as the Node samples' "stls-core": "file:../../../node/stls-core"

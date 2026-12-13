@@ -8,11 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Java mirror of the M13-M16 cases in node/stls-core/tests/session.smoke.ts
+ * Java mirror of the M13-M17 cases in node/stls-core/tests/session.smoke.ts
  * and python/stls-core/tests/test_stls_core_session_cache.py — the
  * SESSION_KEY_MAX_AGE_SECONDS absolute key-rotation check (issue #6).
- * R-prefixed Redis cases are out of scope: no Redis-backed SessionCache
- * is ported here yet.
+ * R-prefixed Redis cases live in {@link RedisSessionCacheTest} instead.
  */
 class InMemorySessionCacheTest {
 
@@ -72,5 +71,18 @@ class InMemorySessionCacheTest {
             cache.get(SID1).join(); // repeated access, mirroring the idle-TTL sliding test
         }
         assertFalse(cache.get(SID1).join().isPresent());
+    }
+
+    @Test
+    void m17_hasAgreesWithGetAfterMaxAgeExpiry() {
+        // M17 — has() must agree with get() after max-age expiry, even
+        // as the FIRST call to see it (external review finding,
+        // 2026-12): before this fix, has() only checked map
+        // membership, never TTL/max-age.
+        InMemorySessionCache cache = new InMemorySessionCache(10, 60, 1);
+        cache.put(SID1, KID1, freshKey(), null).join();
+        sleep(1100);
+        assertFalse(cache.has(SID1).join());
+        assertFalse(cache.get(SID1).join().isPresent()); // get() must agree
     }
 }

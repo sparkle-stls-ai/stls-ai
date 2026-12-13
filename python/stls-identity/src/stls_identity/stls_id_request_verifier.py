@@ -27,6 +27,8 @@ import os
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 from .stls_id_models import PRESENTATION_HEADER, VerifiableCredential, VerifiablePresentation
 from .stls_id_verifier import CredentialVerificationError, Sentinel
 
@@ -203,8 +205,13 @@ def request_presentation_verifier_from_env(
     Uses `fetch_remote_credential_status` (a live HTTP fetch per
     verification, no caching) as the status resolver — the same
     tradeoff RequestPresentationVerifier's own docstring documents as
-    the common case. A caller wanting a different one (e.g. a
-    Redis-backed StatusListManager read, like
+    the common case. Passes it the same trusted authority key as
+    `key_resolver` (issue #113), so freshness comes from the
+    StatusListCredential's own signed `valid_from`, not this
+    process's fetch-time clock, and an unsigned or wrongly-signed
+    status list is rejected outright rather than silently trusted. A
+    caller wanting a different one (e.g. a Redis-backed
+    StatusListManager read, like
     samples/peer/20_operator_identity_federation/meridian_agent) should
     build RequestPresentationVerifier directly instead of this
     convenience wrapper.
@@ -249,5 +256,18 @@ def request_presentation_verifier_from_env(
         did_store, governing_authority_host=host,
     )
 
+    # The StatusListCredential is signed by the Governing Authority
+    # itself (see run_identity_bridge.py's _publish_once(), issue
+    # #113) — so the only key this resolver ever needs to recognize is
+    # the same authority_vm_id -> authority_pub entry already trusted
+    # above for NetworkAuthorityCredential/OperationalCredential.
+    async def _status_list_key_resolver(verification_method_id: str) -> Ed25519PublicKey | None:
+        return trusted_keys.get(verification_method_id)
+
+    async def _status_resolver(credential: VerifiableCredential) -> tuple[dt.datetime, bool]:
+        return await fetch_remote_credential_status(
+            credential, key_resolver=_status_list_key_resolver,
+        )
+
     sentinel = Sentinel(trusted_issuer_keys=trusted_keys, holder_key_resolver=holder_key_resolver)
-    return RequestPresentationVerifier(sentinel, status_resolver=fetch_remote_credential_status)
+    return RequestPresentationVerifier(sentinel, status_resolver=_status_resolver)

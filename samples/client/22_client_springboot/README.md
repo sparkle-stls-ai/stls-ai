@@ -1,7 +1,7 @@
-# 20_client_springboot — Spring Boot client for java/stls-core
+# 22_client_springboot — Spring Boot client for java/stls-core
 
 Client half of the sample — see
-[`samples/server/20_server_springboot/README.md`](../../server/20_server_springboot/README.md)
+[`samples/server/22_server_springboot/README.md`](../../server/22_server_springboot/README.md)
 for the routes, the `ArqitIsolatedClassLoader` rationale, and the full
 validation matrix. This half is a **one-shot Spring Boot command-line app**: it
 performs one handshake, sends one encrypted ping, verifies the pong,
@@ -26,7 +26,7 @@ prints `RESULT: PASS`/`FAIL`, and exits — `WebApplicationType.NONE`
 - `StlsTransport.encryptJson(Object)` / `decryptJson(Map<String,String>)`
   for the ping/pong payloads — same DIDComm-v2-shaped plaintext message
   envelope (`id`/`type`/`from`/`to`/`created_time`/`body`/`thid`) as
-  every other `1x_*_core`/`20_*_springboot` sample; format-compatibility
+  every other `1x_*_core`/`22_*_springboot` sample; format-compatibility
   exploration only, not real DIDComm crypto.
 
 ## Build
@@ -35,7 +35,7 @@ Composite build against `java/stls-core`'s source directly, same as
 the server — see its README's "Build" section.
 
 ```bash
-cd samples/client/20_client_springboot
+cd samples/client/22_client_springboot
 ./gradlew build -x test
 ```
 
@@ -46,7 +46,7 @@ needed.)
 
 Start the server first (see its README), then:
 ```bash
-cd samples/client/20_client_springboot
+cd samples/client/22_client_springboot
 KEY_PROVIDER_NAME=base BASE_URL=http://localhost:8301 ./gradlew bootRun
 ```
 
@@ -54,7 +54,7 @@ KEY_PROVIDER_NAME=base BASE_URL=http://localhost:8301 ./gradlew bootRun
 started with. For `arqit`, same `ARQIT_SDK_JARS_DIR` requirement as the
 server (see its README):
 ```bash
-cd samples/client/20_client_springboot
+cd samples/client/22_client_springboot
 KEY_PROVIDER_NAME=arqit BASE_URL=http://localhost:8301 \
 ARQIT_SDK_JARS_DIR=/path/to/java/stls-core/arqit_sdk \
 ARQIT_CLIENT_CONFIG=/path/to/java/stls-core/arqit_sdk/test-devices/client_config.json \

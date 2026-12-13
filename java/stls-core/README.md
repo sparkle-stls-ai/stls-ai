@@ -54,8 +54,8 @@ exists. See [Porting status](#porting-status).
 
 Issue #94's actual motivating use case — this package used from a real
 Spring Boot webservice — now has a working sample pair:
-[`samples/server/20_server_springboot`](../../samples/server/20_server_springboot/README.md)
-/ [`samples/client/20_client_springboot`](../../samples/client/20_client_springboot/README.md),
+[`samples/server/22_server_springboot`](../../samples/server/22_server_springboot/README.md)
+/ [`samples/client/22_client_springboot`](../../samples/client/22_client_springboot/README.md),
 a real `@RestController`/`@SpringBootApplication` (embedded Tomcat, no
 sidecar) using `Handshake`/`HandshakePqc`/`ClientHandshake`/
 `StlsTransport.encryptJson`/`decryptJson` directly. Verified PASS end
@@ -217,7 +217,7 @@ requested. A consuming app:
   env vars `KeyProviderArqit` otherwise needs) when it runs, same as
   any other runtime configuration — no Gradle changes.
 
-See `samples/server/20_server_springboot/README.md`'s "Why there's no
+See `samples/server/22_server_springboot/README.md`'s "Why there's no
 jar stripping here" for the three classpath conflicts this design
 avoids (signer mismatch, SLF4J provider ambiguity, BouncyCastle version
 shadowing) by simply never putting the Arqit SDK jars on the app's own

@@ -1133,7 +1133,7 @@ class SecureA2AHTTPMiddleware:
         finally:
             self._closed = True
     
-    def get_transport(self, session_id: str) -> SecureA2ATransport:
+    async def get_transport(self, session_id: str) -> SecureA2ATransport:
         """
         Gets or creates a transport for the session
 
@@ -1151,7 +1151,7 @@ class SecureA2AHTTPMiddleware:
         # Note: the cache holds stls_core.StlsTransport (pure crypto);
         # here we wrap it in SecureA2ATransport (A2AMessage-aware) to
         # expose the same interface as before to process_secure_request.
-        cached = self.sessions.get(session_id)
+        cached = await self.sessions.get(session_id)
         if cached is not None:
             logger.debug("Reusing cached transport for session_id=%s", session_id)
             return SecureA2ATransport.from_transport(cached, session_id)
@@ -1214,11 +1214,11 @@ class SecureA2AHTTPMiddleware:
             # called with the STLS session_id as a fallback), so we use
             # session_id as the kid too — consistent with stls-a2a's
             # explicit pre-handshake flow, documented in CHANGELOG 0.1.1.
-            self.sessions.put(session_id, session_id, session_key)
+            await self.sessions.put(session_id, session_id, session_key)
 
             logger.info(
                 "Secure transport created for session_id=%s (session_key_len=%d, cache=%d)",
-                session_id, len(session_key), len(self.sessions),
+                session_id, len(session_key), await self.sessions.size(),
             )
             return transport
 
@@ -1262,7 +1262,7 @@ class SecureA2AHTTPMiddleware:
             raise ValueError("No AgentAdapter configured")
 
         # Gets the transport for this session
-        transport = self.get_transport(session_id)
+        transport = await self.get_transport(session_id)
         logger.debug(f"Transport obtained for session {session_id}")
         logger.debug(f"Encrypted data received: {encrypted_data}")
         logger.debug(f"Transport session ID: {transport.session_id}")
@@ -1811,7 +1811,7 @@ class SecureA2AHTTPMiddleware:
 
         # ── Request decryption ────────────────────────────────────────────
         try:
-            transport = self.get_transport(session_id)
+            transport = await self.get_transport(session_id)
             decrypted_msg = transport.decrypt_message(encrypted_data)
             if self.anti_replay is not None:
                 import base64 as _base64

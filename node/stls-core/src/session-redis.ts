@@ -190,8 +190,36 @@ export class RedisSessionCache implements SessionCache {
     return keys.length;
   }
 
+  /**
+   * Non-mutating: unlike get() (GETEX), never renews the TTL — just
+   * answers the question, via a plain GET. EXISTS alone isn't enough:
+   * Redis's own TTL evicts a session past its idle window, but
+   * max_age is an application-level check get() applies on read,
+   * which EXISTS knows nothing about — so EXISTS could say true for a
+   * session get() would already refuse to return (external review
+   * finding, 2026-12). A malformed/undecryptable entry is treated as
+   * absent, same as get() does.
+   */
   async has(sessionId: string): Promise<boolean> {
-    const exists = await this.client.exists(this.key(sessionId));
-    return exists > 0;
+    const raw = await this.client.get(this.key(sessionId));
+    if (raw === null) {
+      return false;
+    }
+    if (this.maxAgeSeconds <= 0) {
+      return true;
+    }
+    let data: RedisSessionPayload;
+    try {
+      const plaintext = this.cipher !== undefined
+        ? this.cipher.open(Buffer.from(raw, "base64"))
+        : Buffer.from(raw, "utf-8");
+      data = JSON.parse(plaintext.toString("utf-8")) as RedisSessionPayload;
+    } catch {
+      return false;
+    }
+    if (data.created_at === undefined) {
+      return true;
+    }
+    return Date.now() / 1000 - data.created_at <= this.maxAgeSeconds;
   }
 }
