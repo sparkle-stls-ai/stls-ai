@@ -74,6 +74,7 @@ from .stls_id_models import (
 from .stls_id_presentation import resolve_current_verification_method_id
 from .stls_id_signing import sign_credential
 from .stls_id_status import StatusListManager
+from .stls_id_status_cache import StatusCacheBase, status_cache_key
 
 DEFAULT_OPERATIONAL_VALIDITY = dt.timedelta(days=30)
 """Deliberately shorter than DEFAULT_VALIDITY for identity credentials
@@ -111,6 +112,7 @@ class DelegationManager:
         status_list_publish_url: str,
         audit_hook: AuditHook | None = None,
         verification_method_id_resolver: Callable[[], Awaitable[str | None]] | None = None,
+        status_cache: StatusCacheBase | None = None,
     ):
         self._grantor_did = grantor_did
         self._signing_key = grantor_signing_key
@@ -120,6 +122,9 @@ class DelegationManager:
         self._audit_hook: AuditHook = audit_hook or default_audit_hook()
         self._verification_method_id_resolver = verification_method_id_resolver
         self._verification_method_id_resolved = False
+        # Issue #84: same optional active-eviction hook as
+        # IdentityManager.revoke() — see that class's own comment.
+        self._status_cache = status_cache
 
     async def issue_operational_credential(
         self,
@@ -231,6 +236,11 @@ class DelegationManager:
 
     async def revoke(self, credential: OperationalCredential) -> None:
         await self._status.revoke(credential.credential_status.status_list_index)
+        if self._status_cache is not None:
+            await self._status_cache.evict(status_cache_key(
+                credential.credential_status.status_list_credential,
+                credential.credential_status.status_list_index,
+            ))
 
         await self._audit_hook(AuditEntry(
             timestamp=dt.datetime.now(dt.timezone.utc),
@@ -261,6 +271,7 @@ def load_delegation_manager(
     status_list_publish_url: str,
     audit_hook: AuditHook | None = None,
     verification_method_id: str | None = None,
+    status_cache: StatusCacheBase | None = None,
 ) -> DelegationManager | None:
     """
     Loads an already-bootstrapped-and-issued agent's own identity as a
@@ -298,6 +309,10 @@ def load_delegation_manager(
             (with a logged warning) to the "{holder_did}#key-1"
             default otherwise, identical to this function's old
             behavior.
+        status_cache: issue #84 — forwarded verbatim to
+            DelegationManager's own `status_cache` constructor
+            argument, see its docstring. None (default) means
+            revoke() on the returned manager won't evict anything.
 
     Returns:
         None if the agent has no signing key yet, no cached credential
@@ -333,4 +348,5 @@ def load_delegation_manager(
         status_list_publish_url=status_list_publish_url,
         audit_hook=audit_hook,
         verification_method_id_resolver=verification_method_id_resolver,
+        status_cache=status_cache,
     )

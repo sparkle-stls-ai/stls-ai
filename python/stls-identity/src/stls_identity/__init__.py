@@ -64,6 +64,15 @@ from .stls_id_status import (
     fetch_remote_credential_status,
     fetch_status_bit,
 )
+from .stls_id_status_cache import (
+    CachedStatusResolver,
+    DEFAULT_STATUS_CACHE_TTL_SECONDS,
+    InMemoryStatusCache,
+    RedisStatusCache,
+    StatusCacheBase,
+    StatusCacheFactory,
+    status_cache_key,
+)
 from .stls_id_issuer import DEFAULT_VALIDITY, IdentityManager
 from .stls_id_delegation import DEFAULT_OPERATIONAL_VALIDITY, DelegationManager, load_delegation_manager
 from .stls_id_presentation import (
@@ -102,7 +111,7 @@ from .stls_id_trust_registry_client import (
 )
 from .stls_id_trust_registry_bridge import create_trust_registry_router
 
-__version__ = "0.1.13"
+__version__ = "0.1.15"
 
 __all__ = [
     # models
@@ -157,6 +166,14 @@ __all__ = [
     "StatusListManager",
     "fetch_remote_credential_status",
     "fetch_status_bit",
+    # status_cache
+    "CachedStatusResolver",
+    "DEFAULT_STATUS_CACHE_TTL_SECONDS",
+    "InMemoryStatusCache",
+    "RedisStatusCache",
+    "StatusCacheBase",
+    "StatusCacheFactory",
+    "status_cache_key",
     # issuer
     "DEFAULT_VALIDITY",
     "IdentityManager",

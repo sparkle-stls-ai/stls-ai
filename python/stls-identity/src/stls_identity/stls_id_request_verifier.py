@@ -30,6 +30,7 @@ from typing import Any, Awaitable, Callable
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .stls_id_models import PRESENTATION_HEADER, VerifiableCredential, VerifiablePresentation
+from .stls_id_status_cache import CachedStatusResolver
 from .stls_id_verifier import CredentialVerificationError, Sentinel
 
 __all__ = [
@@ -202,11 +203,12 @@ def request_presentation_verifier_from_env(
     sofia-admin coordinator, or sofia-client-secure) resolves correctly
     the first time, with no special-casing here.
 
-    Uses `fetch_remote_credential_status` (a live HTTP fetch per
-    verification, no caching) as the status resolver — the same
-    tradeoff RequestPresentationVerifier's own docstring documents as
-    the common case. Passes it the same trusted authority key as
-    `key_resolver` (issue #113), so freshness comes from the
+    Uses `fetch_remote_credential_status`, wrapped in `CachedStatusResolver`
+    (issue #84: STATUS_CACHE_BACKEND=memory by default, 60s TTL —
+    stls_id_status_cache.py) as the status resolver — the common case,
+    replacing what used to be an uncached live HTTP fetch per
+    verification. Passes the live fetch the same trusted authority key
+    as `key_resolver` (issue #113), so freshness comes from the
     StatusListCredential's own signed `valid_from`, not this
     process's fetch-time clock, and an unsigned or wrongly-signed
     status list is rejected outright rather than silently trusted. A
@@ -269,5 +271,16 @@ def request_presentation_verifier_from_env(
             credential, key_resolver=_status_list_key_resolver,
         )
 
+    # Issue #84: wraps the live-fetch resolver above with
+    # CachedStatusResolver (STATUS_CACHE_BACKEND=memory by default, 60s
+    # TTL — stls_id_status_cache.py), closing the "live HTTP fetch per
+    # verification, no caching" gap this convenience wiring used to
+    # have (a single delegation presentation already triggers 3 calls
+    # to this resolver per incoming request). A caller wanting the old,
+    # uncached behavior, or a different cache/TTL policy, should build
+    # RequestPresentationVerifier directly with its own resolver
+    # instead of this convenience wrapper.
     sentinel = Sentinel(trusted_issuer_keys=trusted_keys, holder_key_resolver=holder_key_resolver)
-    return RequestPresentationVerifier(sentinel, status_resolver=_status_resolver)
+    return RequestPresentationVerifier(
+        sentinel, status_resolver=CachedStatusResolver(_status_resolver),
+    )

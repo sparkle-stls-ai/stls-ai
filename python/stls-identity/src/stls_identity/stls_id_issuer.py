@@ -37,6 +37,7 @@ from .stls_id_models import (
 )
 from .stls_id_signing import sign_credential
 from .stls_id_status import StatusListManager
+from .stls_id_status_cache import StatusCacheBase, status_cache_key
 
 DEFAULT_VALIDITY = dt.timedelta(days=90)  # independent of API key expires_at by design
 
@@ -54,6 +55,7 @@ class IdentityManager:
         status_list_manager: StatusListManager,
         status_list_publish_url: str,
         audit_hook: AuditHook | None = None,
+        status_cache: StatusCacheBase | None = None,
     ):
         self._issuer_did = governing_authority_did
         self._signing_key = signing_key
@@ -63,6 +65,14 @@ class IdentityManager:
         # Defaults to the same logging-based hook ApiKeyManager uses —
         # swap for a SIEM/Pub-Sub hook in production, same as there.
         self._audit_hook: AuditHook = audit_hook or default_audit_hook()
+        # Issue #84: optional — the SAME StatusCacheBase backing a
+        # CachedStatusResolver a verifier in this deployment reads
+        # through (e.g. StatusCacheFactory.build(), passed to both).
+        # Evicted right after revoke() flips the bit, so that verifier
+        # doesn't keep serving a pre-revocation cache hit for up to its
+        # own TTL. None by default: a deployment not using
+        # CachedStatusResolver at all has nothing to evict.
+        self._status_cache = status_cache
 
     async def issue_identity_credential(
         self,
@@ -125,6 +135,11 @@ class IdentityManager:
 
     async def revoke(self, credential: NetworkAuthorityCredential) -> None:
         await self._status.revoke(credential.credential_status.status_list_index)
+        if self._status_cache is not None:
+            await self._status_cache.evict(status_cache_key(
+                credential.credential_status.status_list_credential,
+                credential.credential_status.status_list_index,
+            ))
 
         await self._audit_hook(AuditEntry(
             timestamp=dt.datetime.now(dt.timezone.utc),
