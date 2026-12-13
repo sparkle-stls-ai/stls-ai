@@ -14,6 +14,7 @@ export * from "./presentation.js";
 export * from "./verifier.js";
 export * from "./request-verifier.js";
 export * from "./status.js";
+export * from "./status-cache.js";
 export * from "./keystore.js";
 export * from "./credential-cache.js";
 export * from "./postgres-store.js";
@@ -22,4 +23,4 @@ export * from "./trust-registry-client.js";
 export * from "./issuer.js";
 export * from "./delegation.js";
 
-export const STLS_IDENTITY_NODE_VERSION = "0.1.8";
+export const STLS_IDENTITY_NODE_VERSION = "0.1.15";

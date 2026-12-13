@@ -36,6 +36,7 @@ import { domainAndPathToDid } from "./did.js";
 import { IdentityCredentialCacheFactory } from "./credential-cache.js";
 import { IdentityKeystoreFactory } from "./keystore.js";
 import { resolveCurrentVerificationMethodId } from "./presentation.js";
+import { statusCacheKey, type StatusCacheBase } from "./status-cache.js";
 
 /**
  * Deliberately shorter than issuer.ts's DEFAULT_VALIDITY_MS (90 days)
@@ -51,6 +52,13 @@ export interface DelegationManagerOptions {
   statusListManager: StatusListManagerLike;
   statusListPublishUrl: string;
   auditHook?: AuditHook;
+  /**
+   * Issue #84: when given, revoke() evicts the matching entry from
+   * this cache right after flipping the status-list bit — see
+   * IdentityManager's identical option (issuer.ts) for the full
+   * rationale.
+   */
+  statusCache?: StatusCacheBase;
   /**
    * Same lazy-resolve-once mechanism as presentation.ts's
    * IdentityPresenter (issue #42) — awaited exactly once, the first
@@ -92,6 +100,7 @@ export class DelegationManager {
   private readonly status: StatusListManagerLike;
   private readonly statusListUrl: string;
   private readonly auditHook: AuditHook;
+  private readonly statusCache?: StatusCacheBase;
   private readonly verificationMethodIdResolver?: () => Promise<string | undefined>;
   private verificationMethodIdResolved = false;
 
@@ -102,6 +111,7 @@ export class DelegationManager {
     this.status = options.statusListManager;
     this.statusListUrl = options.statusListPublishUrl;
     this.auditHook = options.auditHook ?? defaultAuditHook();
+    this.statusCache = options.statusCache;
     this.verificationMethodIdResolver = options.verificationMethodIdResolver;
   }
 
@@ -217,6 +227,12 @@ export class DelegationManager {
   async revoke(credential: OperationalCredential): Promise<void> {
     await this.status.revoke(credential.credentialStatus.statusListIndex);
 
+    if (this.statusCache !== undefined) {
+      await this.statusCache.evict(
+        statusCacheKey(credential.credentialStatus.statusListCredential, credential.credentialStatus.statusListIndex),
+      );
+    }
+
     await this.auditHook(
       new AuditEntry({
         timestamp: new Date(),
@@ -254,6 +270,8 @@ export interface LoadDelegationManagerOptions {
   statusListManager: StatusListManagerLike;
   statusListPublishUrl: string;
   auditHook?: AuditHook;
+  /** Issue #84: forwarded verbatim to DelegationManager's own identical option. */
+  statusCache?: StatusCacheBase;
   /**
    * The CURRENT verification method id to sign delegations with, if
    * the caller already knows it (e.g. via currentVerificationMethod()
@@ -315,6 +333,7 @@ export async function loadDelegationManager(
     statusListManager: options.statusListManager,
     statusListPublishUrl: options.statusListPublishUrl,
     auditHook: options.auditHook,
+    statusCache: options.statusCache,
     verificationMethodIdResolver:
       options.verificationMethodId === undefined
         ? () => resolveCurrentVerificationMethodId(agentId)
