@@ -57,7 +57,7 @@ knobs for throughput and latency, not security.
 | `KEY_STORE_PENDING_TTL` / `KEY_STORE_SESSION_TTL` / `KEY_STORE_POLL_INTERVAL` / `ARQIT_PY_OWNER_LOCK_TTL` | core — Python/Java (Node: n/a, uses the sidecar instead, see §1) | Both | Timing of the Arqit pending→ready key handoff (Redis-backed key store). |
 | `STLS_IDENTITY_CHALLENGE_CACHE_MAX` / `STLS_IDENTITY_CHALLENGE_TTL_SECONDS` (Node: `IDENTITY_CHALLENGE_TTL_MS` — **unit differs, seconds vs ms**) | core — Python/Node | Server | Size and TTL of the pending-challenge cache used during the identity handshake. |
 | `STLS_ANTI_REPLAY_CACHE_MAX` | core — Python/Node/Java | Server | Max entries kept in the in-memory anti-replay window. |
-| `STATUS_CACHE_TTL` | identity — Python (issue #84) | Server | How long a revocation-status check result is cached before re-fetching (default 60s, clamped below the MRI — see §4). |
+| `STATUS_CACHE_TTL` | identity — Python/Node (issue #84) | Server | How long a revocation-status check result is cached before re-fetching (default 60s, clamped below the MRI — see §4). |
 | `TASK_STORE_TTL_SECONDS` / `TASK_STORE_CLEANUP_ENABLED` / `TASK_STORE_CLEANUP_INTERVAL` | a2a — Python | Server | A2A task retention and the background cleanup sweep. |
 | `SF_HEARTBEAT_INTERVAL` / `SF_LIVENESS_THRESHOLD` | a2a — Python | Server | Agent-registry heartbeat cadence and the staleness window before an agent is considered dead. |
 | `STLS_SSE_HEARTBEAT_SECONDS` | a2a — Python | Server | Keep-alive cadence for streaming (SSE) responses. |
@@ -79,7 +79,7 @@ service share cache/session state instead of each seeing its own.
 | `IDENTITY_KEYSTORE_BACKEND` + `IDENTITY_KEYSTORE_REDIS_URL` + `IDENTITY_KEYSTORE_REDIS_NAMESPACE` | identity — Python/Node | Both | `memory` or `redis` for an agent's own Ed25519 signing-key store. |
 | `IDENTITY_CREDENTIAL_CACHE_BACKEND` + `IDENTITY_CREDENTIAL_CACHE_REDIS_URL` + `IDENTITY_CREDENTIAL_CACHE_REDIS_NAMESPACE` | identity — Python/Node | Both | Same choice for an agent's own cached Identity Credential (issue #45). |
 | `OPERATIONAL_CREDENTIAL_CACHE_BACKEND` + `OPERATIONAL_CREDENTIAL_CACHE_REDIS_URL` + `OPERATIONAL_CREDENTIAL_CACHE_REDIS_NAMESPACE` | identity — Python/Node | Both | Same choice for Operational Credentials an agent received via delegation (issue #54). |
-| `STATUS_CACHE_BACKEND` + `STATUS_CACHE_REDIS_URL` + `STATUS_CACHE_REDIS_NAMESPACE` | identity — Python (issue #84) | Server | Same choice for the revocation-status cache — `memory` already lets an issuer and a verifier sharing one process evict/hit the same cache; `redis` is needed only across replicas/processes. |
+| `STATUS_CACHE_BACKEND` + `STATUS_CACHE_REDIS_URL` + `STATUS_CACHE_REDIS_NAMESPACE` | identity — Python/Node (issue #84) | Server | Same choice for the revocation-status cache — `memory` already lets an issuer and a verifier sharing one process evict/hit the same cache; `redis` is needed only across replicas/processes. |
 | `STATUS_LIST_REDIS_URL` | identity — Python/Node | Server | Shared fallback Redis URL the three identity caches above use when their own dedicated URL isn't set. |
 | `TASK_STORE_BACKEND` | a2a — Python | Server | `memory`, `redis`, or `postgres` for the A2A task store. |
 
