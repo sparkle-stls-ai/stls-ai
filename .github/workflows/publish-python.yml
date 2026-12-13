@@ -31,7 +31,8 @@ name: Publish Python packages
 # each package's fast, no-external-infra tests only — a handful of
 # stls-identity tests need a real Postgres/Redis (test_bridge.py,
 # test_keystore_redis.py, test_postgres_store.py, test_status_list_redis.py,
-# test_trust_registry.py) and are --ignore'd here; a slower infra-backed
+# test_status_cache_redis.py, test_trust_registry.py) and are --ignore'd
+# here; a slower infra-backed
 # gate is out of scope for this issue (see #57).
 #
 # stls-a2a (issue #59, closed): tests/ used to be all manual, real-infra
@@ -205,6 +206,7 @@ jobs:
               --ignore=tests/test_keystore_redis.py
               --ignore=tests/test_postgres_store.py
               --ignore=tests/test_status_list_redis.py
+              --ignore=tests/test_status_cache_redis.py
               --ignore=tests/test_trust_registry.py
             extras: "dev"
           - dir: python/stls-mcp

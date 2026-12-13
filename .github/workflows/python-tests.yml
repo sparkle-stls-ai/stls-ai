@@ -26,8 +26,9 @@ name: Python package tests
 # infra tests only — a handful of stls-identity tests need a real
 # Postgres/Redis (test_bridge.py, test_keystore_redis.py,
 # test_postgres_store.py, test_status_list_redis.py,
-# test_trust_registry.py) and are --ignore'd here too, for the same
-# reason: no service containers in this workflow. A slower,
+# test_status_cache_redis.py, test_trust_registry.py) and are
+# --ignore'd here too, for the same reason: no service containers in
+# this workflow. A slower,
 # infra-backed layer (service containers, mirroring what
 # stls-core-node-interop.yml already sets up for Redis/Postgres) can
 # be added later if that gap starts to matter.
@@ -75,6 +76,7 @@ jobs:
               --ignore=tests/test_keystore_redis.py
               --ignore=tests/test_postgres_store.py
               --ignore=tests/test_status_list_redis.py
+              --ignore=tests/test_status_cache_redis.py
               --ignore=tests/test_trust_registry.py
             extras: "dev"
           - dir: python/stls-mcp

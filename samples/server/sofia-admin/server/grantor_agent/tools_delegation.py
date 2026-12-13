@@ -72,6 +72,7 @@ import redis.asyncio as redis_asyncio
 
 from stls_identity import (
     IdentityCredentialCacheFactory,
+    StatusCacheFactory,
     StatusListManager,
     domain_and_path_to_did,
     load_delegation_manager,
@@ -125,6 +126,12 @@ async def _get_delegation_manager():
         governing_authority_host=_GOVERNING_AUTHORITY_HOST,
         status_list_manager=status_list_manager,
         status_list_publish_url=_STATUS_LIST_PUBLISH_URL,
+        # Issue #84: evicted by DelegationManager.revoke() right after
+        # it flips the bit. STATUS_CACHE_BACKEND=memory (default) only
+        # helps a verifier sharing THIS process; use "redis" if a
+        # verifier for this Grantor's Operational Credentials runs
+        # elsewhere.
+        status_cache=StatusCacheFactory.build(),
     )
     if manager is None:
         raise RuntimeError(

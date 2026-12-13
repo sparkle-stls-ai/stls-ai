@@ -2,6 +2,42 @@
 
 All relevant changes to this package, in reverse chronological order.
 
+## [0.1.15] — 2026-12-13
+
+Issue #84 (performance): caches `fetch_remote_credential_status()`'s
+result instead of doing a live HTTP fetch on every single call — a
+single delegation-pair presentation already triggered 3 such fetches
+per incoming request.
+
+### Added
+
+- **`CachedStatusResolver`** (`stls_id_status_cache.py`): wraps any
+  `StatusResolver` with a TTL cache keyed by `(status_list_url, index)`.
+  `StatusCacheBase`/`InMemoryStatusCache`/`RedisStatusCache`/
+  `StatusCacheFactory` mirror the existing `*_CACHE_BACKEND` convention
+  (`STATUS_CACHE_BACKEND=memory|redis`, `STATUS_CACHE_REDIS_URL`,
+  `STATUS_CACHE_REDIS_NAMESPACE`, `STATUS_CACHE_TTL`, default 60s) —
+  the memory backend is a process-wide singleton, same reasoning as
+  `IdentityCredentialCacheFactory`'s (issue #90). TTL is clamped (with
+  a logged warning) to stay strictly below `MRI_SECONDS` (300s) —
+  caching can never widen the existing revocation-freshness guarantee,
+  only avoid a redundant fetch within it.
+- **Active eviction on revoke**: `IdentityManager`/`DelegationManager`
+  accept an optional `status_cache` — `revoke()` evicts the matching
+  entry right after flipping the status-list bit, so a verifier
+  sharing that cache (same process with the memory backend, or a
+  shared Redis) doesn't keep serving a pre-revocation cache hit for up
+  to the full TTL. Optional and `None` by default — a deployment not
+  using `CachedStatusResolver` has nothing to evict.
+- **`request_presentation_verifier_from_env()`** now wraps its status
+  resolver in `CachedStatusResolver` by default, closing the gap this
+  issue was filed against.
+- `samples/server/sofia-admin`'s `identity_manager`/`operator-b`
+  deployments wire the same `StatusCacheFactory.build()` instance into
+  both the verifier (`server.py`) and the issuer (`tools_identity.py`'s
+  `_deps()`) — same process, so the memory-backend default already
+  gives working active eviction with no Redis required.
+
 ## [0.1.14] — 2026-12-13
 
 Issue #113 (security): closes the part deferred from #101/0.1.13 —

@@ -61,6 +61,7 @@ from stls_identity import (
     PostgresDIDDocumentStore,
     PostgresTrustAnchorRegistryStore,
     Sentinel,
+    StatusCacheFactory,
     StatusListManager,
     TrustAnchorEntry,
     TrustAnchorRegistryClient,
@@ -282,6 +283,14 @@ async def _deps() -> _Deps:
         redis_client=status_redis, authority_id=_IDENTITY_AUTHORITY_ID
     )
 
+    # Issue #84: same StatusCacheBase instance server.py's
+    # request_presentation_verifier_from_env() builds a
+    # CachedStatusResolver around (same process, same env vars) — so
+    # revoke_agent_identity_credential() below evicts the entry that
+    # verifier would otherwise keep serving from cache for up to its
+    # own TTL after a revocation.
+    status_cache = StatusCacheFactory.build()
+
     identity_manager = IdentityManager(
         governing_authority_did=_GOVERNING_AUTHORITY_DID,
         signing_key=authority_key,
@@ -289,6 +298,7 @@ async def _deps() -> _Deps:
         status_list_manager=status_list_manager,
         status_list_publish_url=_STATUS_LIST_PUBLISH_URL,
         audit_hook=_noop_audit_hook,
+        status_cache=status_cache,
     )
 
     sentinel = Sentinel(trusted_issuer_keys={_AUTHORITY_VM_ID: authority_pub})
