@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { AuditEntry, AuthResult, defaultAuditHook, type AuditHook } from "stls-core";
 import { signCredentialPayload } from "./signing.js";
 import { KeyStorageTier, toPydanticIsoString, type CredentialProof, type NetworkAuthorityCredential } from "./models.js";
+import { statusCacheKey, type StatusCacheBase } from "./status-cache.js";
 
 /** Independent of the API key's own expiresAt by design. */
 export const DEFAULT_VALIDITY_MS = 90 * 24 * 60 * 60 * 1000;
@@ -42,6 +43,13 @@ export interface IdentityManagerOptions {
   statusListManager: StatusListManagerLike;
   statusListPublishUrl: string;
   auditHook?: AuditHook;
+  /**
+   * Issue #84: when given, revoke() evicts the matching entry from
+   * this cache right after flipping the status-list bit, so a
+   * verifier sharing the SAME cache instance/backend doesn't keep
+   * reading a pre-revocation cache hit for up to the cache's own TTL.
+   */
+  statusCache?: StatusCacheBase;
 }
 
 export interface IssueIdentityCredentialOptions {
@@ -61,6 +69,7 @@ export class IdentityManager {
   private readonly status: StatusListManagerLike;
   private readonly statusListUrl: string;
   private readonly auditHook: AuditHook;
+  private readonly statusCache?: StatusCacheBase;
 
   constructor(options: IdentityManagerOptions) {
     this.issuerDid = options.governingAuthorityDid;
@@ -69,6 +78,7 @@ export class IdentityManager {
     this.status = options.statusListManager;
     this.statusListUrl = options.statusListPublishUrl;
     this.auditHook = options.auditHook ?? defaultAuditHook();
+    this.statusCache = options.statusCache;
   }
 
   /**
@@ -133,6 +143,12 @@ export class IdentityManager {
 
   async revoke(credential: NetworkAuthorityCredential): Promise<void> {
     await this.status.revoke(credential.credentialStatus.statusListIndex);
+
+    if (this.statusCache !== undefined) {
+      await this.statusCache.evict(
+        statusCacheKey(credential.credentialStatus.statusListCredential, credential.credentialStatus.statusListIndex),
+      );
+    }
 
     await this.auditHook(
       new AuditEntry({

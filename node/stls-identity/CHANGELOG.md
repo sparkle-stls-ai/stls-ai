@@ -9,6 +9,44 @@ of which this package is the TypeScript port.
 
 ---
 
+## [0.1.15] — 2026-12-13
+
+1:1 port of `python/stls-identity` 0.1.15 (issue #84, performance):
+caches `fetchRemoteCredentialStatus()`'s result instead of doing a
+live HTTP fetch on every single call — a single delegation-pair
+presentation already triggered 2 such fetches per incoming request
+(`RequestPresentationVerifier.verifyRequest()`).
+
+### Added
+
+- **`CachedStatusResolver`** (`status-cache.ts`): wraps any
+  `StatusResolver` with a TTL cache keyed by `(statusListUrl, index)`.
+  `StatusCacheBase`/`InMemoryStatusCache`/`RedisStatusCache`/
+  `StatusCacheFactory` mirror the existing `*_CACHE_BACKEND` convention
+  (`STATUS_CACHE_BACKEND=memory|redis`, `STATUS_CACHE_REDIS_URL`,
+  `STATUS_CACHE_REDIS_NAMESPACE`, `STATUS_CACHE_TTL`, default 60s) —
+  the memory backend is a process-wide singleton, same reasoning as
+  `IdentityCredentialCacheFactory`'s (issue #90). TTL is clamped (with
+  a logged warning) to stay strictly below `MRI_SECONDS` (300s) —
+  caching can never widen the existing revocation-freshness guarantee,
+  only avoid a redundant fetch within it.
+- **Active eviction on revoke**: `IdentityManager`/`DelegationManager`
+  (and `loadDelegationManager()`) accept an optional `statusCache` —
+  `revoke()` evicts the matching entry right after flipping the
+  status-list bit, so a verifier sharing that cache (same process with
+  the memory backend, or a shared Redis) doesn't keep serving a
+  pre-revocation cache hit for up to the full TTL. Optional and
+  `undefined` by default — a deployment not using `CachedStatusResolver`
+  has nothing to evict.
+- **`requestPresentationVerifierFromEnv()`** now wraps its status
+  resolver in `CachedStatusResolver` by default, closing the gap this
+  issue was filed against.
+
+### Fixed
+
+- `STLS_IDENTITY_NODE_VERSION` (`index.ts`) had drifted from
+  `package.json`'s actual version since 0.1.8 — corrected to track it.
+
 ## [0.1.14] — 2026-12-13
 
 1:1 port of `python/stls-identity` 0.1.14 (issue #113, security):
