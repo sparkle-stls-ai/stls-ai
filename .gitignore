@@ -1,6 +1,7 @@
 notes*.md
 notes*.txt
 license_notes.md
+arqit-devices.md
 
 # ---- Python ----
 __pycache__/
