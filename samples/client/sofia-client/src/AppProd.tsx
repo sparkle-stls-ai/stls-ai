@@ -41,7 +41,7 @@ export function AppProd() {
   const showError = useCallback((msg: string) => setToastError(msg), []);
 
   const handleSessionExpired = useCallback((authMode: string) => {
-    if (authMode === 'app') {
+    if (authMode === 'app' || authMode === 'saml') {
       setSessionExpiredMsg('Session expired');
     } else {
       auth.refresh();
@@ -157,6 +157,25 @@ export function AppProd() {
     return <LoginForm onLogin={auth.login} />;
   }
 
+  // ── SAML mode: show "Sign in with SSO" if not authenticated and no
+  //    saml_token exchange is currently failing (that case gets its own
+  //    screen below, shared with app-to-app mode's exchangeError) ──────────
+  if (auth.authMode === 'saml' && !auth.loading && !auth.authenticated && !auth.exchangeError) {
+    return (
+      <div className="login-overlay">
+        <div className="login-card" style={{ textAlign: 'center', gap: 16 }}>
+          <div className="login-logo">
+            <span className="app-logo-icon">✦</span>
+            <span className="app-logo-text">Sofia Chat</span>
+          </div>
+          <button className="btn btn--primary login-btn" onClick={auth.loginSaml}>
+            Sign in with SSO
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // ── Loading skeleton ──────────────────────────────────────────────────────
   if (auth.loading) {
     return (
@@ -184,8 +203,8 @@ export function AppProd() {
     );
   }
 
-  // ── app_token → session exchange failed (app-to-app mode) ─────────────────
-  if (auth.authMode === 'app' && !auth.authenticated && auth.exchangeError) {
+  // ── app_token/saml_token → session exchange failed (app or saml mode) ─────
+  if ((auth.authMode === 'app' || auth.authMode === 'saml') && !auth.authenticated && auth.exchangeError) {
     return (
       <div className="login-overlay">
         <div className="login-card" style={{ textAlign: 'center', gap: 16 }}>
@@ -246,7 +265,7 @@ export function AppProd() {
             </button>
           )}
 
-          {auth.authenticated && auth.authMode === 'user' && (
+          {auth.authenticated && (auth.authMode === 'user' || auth.authMode === 'saml') && (
             <button className="btn btn--ghost btn--clear" onClick={auth.logout} title="Sign out">
               Sign out
             </button>

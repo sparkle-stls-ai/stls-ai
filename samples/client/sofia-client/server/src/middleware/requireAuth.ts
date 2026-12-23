@@ -4,11 +4,11 @@ import { config } from '../config';
 /**
  * Guards protected routes.
  * - AUTH_MODE=none : always passes through (no session needed)
- * - AUTH_MODE=app|user : verifies session exists and is not inactive
+ * - AUTH_MODE=app|user|saml : verifies session exists and is not inactive
  *
  * On inactivity expiry:
- *   - app  → 401 { error: 'Session expired', authMode: 'app' }
- *   - user → 401 { error: 'Session expired', authMode: 'user' }  (frontend redirects to /login)
+ *   - app|saml → 401 { error: 'Session expired', authMode: 'app'|'saml' }
+ *   - user     → 401 { error: 'Session expired', authMode: 'user' }  (frontend redirects to /login)
  */
 export function requireAuth(req: Request, res: Response, next: NextFunction): void {
   if (config.AUTH_MODE === 'none') {

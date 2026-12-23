@@ -146,7 +146,10 @@ async function resolveAgent(agentName: string, req: Request): Promise<{
   let profile: Record<string, unknown> | null = null;
   const appName: string | null = req.session.appName ?? null;
 
-  if (config.AUTH_MODE === 'app') {
+  if (config.AUTH_MODE === 'app' || config.AUTH_MODE === 'saml') {
+    // Both carry a profile produced by the authentication step itself (caller-
+    // declared for app, IdP-asserted attributes for saml); sf_agents_access is
+    // consulted only as an allow-list here, never as the profile source.
     const userId = req.session.userId;
     if (userId) {
       const accessRow = await pool.query(

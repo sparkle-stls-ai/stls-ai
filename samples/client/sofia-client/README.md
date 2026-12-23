@@ -46,7 +46,7 @@ cp .env.example .env
 | Variable | Values | Description |
 |----------|--------|-------------|
 | `VITE_MODE` | `debug` \| `production` | Selects the UI and backend behaviour. Embedded in the React bundle at build time. |
-| `VITE_AUTH_MODE` | `none` \| `app` \| `user` | Authentication mode (production only). |
+| `VITE_AUTH_MODE` | `none` \| `app` \| `user` \| `saml` | Authentication mode (production only). `saml` = real SSO against an external IdP — see "Authentication modes" below. |
 | `VITE_BASE` | `/` \| `/a/` \| … | Base path when served under a sub-path (e.g. `/a/`). Must end with `/`. **Build-time** — pass as `--build-arg VITE_BASE=/a/` in Docker. Must match `BASE_PATH`. |
 | `PORT` | `3001` | Express server port. Different from sofia-client-secure's `3000`, so both apps can run side by side in dev. |
 | `BASE_PATH` | `` \| `/a` | Runtime base path prefix. Set to the same path as `VITE_BASE` (without trailing slash). Required when behind a path-based load balancer. |
@@ -54,6 +54,7 @@ cp .env.example .env
 | `SESSION_TIMEOUT_MINUTES` | `30` | Inactivity session timeout. |
 | `FRAME_ANCESTORS` | space-separated origins | Who may embed the app in an `<iframe>` (CSP `frame-ancestors`). Empty/unset (default) = no restriction, any site can embed the app. Set to restrict to known integrator origins, e.g. the domain of the portal embedding the app — see `server/src/middleware/securityHeaders.ts`. |
 | `DB_HOST / DB_PORT / DB_NAME / DB_USER / DB_PASSWORD` | — | PostgreSQL connection (production only). |
+| `SAML_IDP_ENTRY_POINT / SAML_IDP_CERT / SAML_SP_ENTITY_ID / SAML_SP_CALLBACK_URL` | — | Required when `VITE_AUTH_MODE=saml`. `SAML_IDP_ISSUER` optional. See `.env.example` and "Authentication modes" below. |
 
 > `VITE_*` variables are **build-time** — they are compiled into the JavaScript bundle by Vite. Runtime variables (`BASE_PATH`, `DB_*`, `SESSION_SECRET`, `PORT`) are read by the Express server at startup.
 
@@ -80,6 +81,9 @@ Creates the following tables:
 | `sf_agents_access` | Per-user agent access + profile |
 | `sf_app_tokens` | One-time tokens for app-to-app auth |
 | `sf_sessions` | Server-side sessions (managed by `connect-pg-simple`) |
+
+Run `server/migrations/006_add_saml.sql` as well when using `VITE_AUTH_MODE=saml` —
+it adds `sf_user.type='saml'` and the one-time `sf_saml_tokens` bridge table.
 
 ### 2 — Authentication modes
 
@@ -206,6 +210,80 @@ What to check in DevTools once it opens:
 To also test the `FRAME_ANCESTORS` restriction, start the server with `FRAME_ANCESTORS=http://127.0.0.1:5555` and confirm the iframe loads; change `--harness-port` without updating `FRAME_ANCESTORS` and confirm the browser now blocks it (CSP violation in the console).
 
 The harness server keeps running until you stop it with `Ctrl+C` in that terminal. The token itself is still single-use and expires in 5 minutes, so re-run the command for a fresh attempt.
+
+#### `VITE_AUTH_MODE=saml`
+
+Real SSO against an external IdP via SAML v2. `user_id`/`profile` come entirely
+from the IdP's signed assertion (NameID + every asserted attribute, passed
+through verbatim) instead of a password or a caller-declared value — see
+`server/src/saml.ts` and the `/saml/*` routes in `server/src/routes/auth.ts`.
+
+**Pre-provisioning is required**, same as `user`/`app` mode: an admin creates one
+`sf_user` row (`type='saml'`) and the matching `sf_agents_access` row(s) for each
+expected `NameID` *before* it can log in (`server/migrations/006_add_saml.sql`).
+An IdP-authenticated but unprovisioned identity is rejected with a clear error at
+`/saml/acs`, not silently let through.
+
+**Flow:**
+
+1. Browser navigates (top-level, not a fetch) to `GET /api/auth/saml/login`, which
+   302s to the IdP's SSO URL (`SAML_IDP_ENTRY_POINT`).
+2. The IdP authenticates the human and `POST`s the signed assertion to
+   `POST /api/auth/saml/acs`.
+3. On success, Sofia mints a one-time bridge token and redirects the browser to
+   `/?saml_token=<token>` — the SPA exchanges it via `GET /api/auth/saml/exchange`,
+   the same "token in the URL" mechanism `app` mode's `app_token`/`/exchange`
+   already uses (and that already covers the cross-site iframe case below).
+
+Required env vars (`SAML_IDP_ENTRY_POINT`, `SAML_IDP_CERT`, `SAML_SP_ENTITY_ID`,
+`SAML_SP_CALLBACK_URL`; optional `SAML_IDP_ISSUER`) are documented in
+`.env.example`. SP metadata for IdP-side configuration is served at
+`GET /api/auth/saml/metadata`.
+
+**Cross-site iframe embeds**: the `app_token`/`/exchange` mechanism above already
+solves this (see that section), and `/saml/exchange` reuses it exactly — same
+`sessionToken`/`Authorization: Bearer` fallback. The IdP round trip itself
+(`/saml/login` → IdP → `/saml/acs`) is always a real top-level navigation: it has
+to leave any embedding `<iframe>` to reach the IdP and come back, same as any SAML
+SP. A portal embedding this app must allow that (its `<iframe>` must not be
+sandboxed against top-level navigation) — this app's code can't work around a
+portal that blocks it.
+
+**Testing locally** — verified end-to-end against a real IdP. This repo doesn't
+bundle a test IdP; run one in Docker, e.g.
+[`kristophjunge/test-saml-idp`](https://github.com/kristophjunge/docker-test-saml-idp)
+(SimpleSAMLphp), which ships two built-in test users (`user1`/`user1pass`,
+`user2`/`user2pass`):
+```bash
+docker run -d --name=testidp -p 8443:8443 -p 8080:8080 \
+  -e SIMPLESAMLPHP_SP_ENTITY_ID=http://localhost:3001/api/auth/saml/metadata \
+  -e SIMPLESAMLPHP_SP_ASSERTION_CONSUMER_SERVICE=http://localhost:3001/api/auth/saml/acs \
+  kristophjunge/test-saml-idp
+```
+Get its SSO URL and signing cert from its own metadata:
+```bash
+curl -s http://localhost:8080/simplesaml/saml2/idp/metadata.php > idp_metadata.xml
+# SSO URL is the SingleSignOnService Location attribute
+# Cert is the first ds:X509Certificate value (under <md:KeyDescriptor use="signing">)
+```
+Set `SAML_IDP_ENTRY_POINT` to that SSO URL and `SAML_IDP_CERT` to that cert
+(the base64 body only — no `-----BEGIN/END CERTIFICATE-----` lines), plus
+`SAML_SP_ENTITY_ID=http://localhost:3001/api/auth/saml/metadata` and
+`SAML_SP_CALLBACK_URL=http://localhost:3001/api/auth/saml/acs` to match what
+the container was started with above.
+
+> **Gotcha found while testing this**: this particular image ignores the SP's
+> requested `NameIDPolicy` (`identifierFormat: persistent` in `saml.ts`) and
+> always returns a **transient** NameID — a random value, different on every
+> login. A real IdP (Okta, Azure AD, Keycloak, …) normally honors that request
+> or lets an admin pin a stable attribute as the NameID; this test image just
+> doesn't. So you can't pre-provision `sf_user` with a value you pick in
+> advance here: log in once, read the actual NameID `/saml/acs` logged (or
+> rejected) at `[auth] saml/acs: unprovisioned NameID <value>`, then run
+> `INSERT INTO sf_user (user_id, type, active) VALUES ('<that value>', 'saml', true);`
+> plus a matching `sf_agents_access` row, and log in again.
+
+Set `VITE_AUTH_MODE=saml`, start the app, and click "Sign in with SSO".
 
 ### From the outside, simulating external applications
 
