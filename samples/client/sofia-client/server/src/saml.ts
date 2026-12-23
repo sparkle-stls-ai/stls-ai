@@ -15,6 +15,12 @@ export function getSaml(): SAML {
       issuer: config.SAML_SP_ENTITY_ID,
       callbackUrl: config.SAML_SP_CALLBACK_URL,
       wantAssertionsSigned: true,
+      // Request a stable identifier explicitly: an IdP left to pick its own
+      // default can return a transient NameID (a random value, different on
+      // every login) — confirmed against a real IdP (SimpleSAMLphp) during
+      // testing. That's incompatible with the pre-provisioning model below
+      // (sf_user keyed by NameID), which needs the same value every time.
+      identifierFormat: 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent',
     });
   }
   return instance;
