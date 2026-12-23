@@ -158,9 +158,10 @@ async function resolveAgent(agentName: string, req: Request): Promise<{
   let profile: Record<string, unknown> | null = null;
   const appName: string | null = req.session.appName ?? null;
 
-  if (config.AUTH_MODE === 'app') {
-    // Access check uses caller_user_id (session.userId).
-    // Profile comes from the session (caller_profile supplied by the calling app).
+  if (config.AUTH_MODE === 'app' || config.AUTH_MODE === 'saml') {
+    // Access check uses caller_user_id/NameID (session.userId).
+    // Profile comes from the session (caller_profile supplied by the calling
+    // app, or every attribute the IdP asserted for saml mode).
     const userId = req.session.userId;
     if (userId) {
       const accessRow = await pool.query(

@@ -2,9 +2,9 @@
 declare module 'express-session' {
   interface SessionData {
     // ── common ────────────────────────────────────────────────────────────────
-    userType: 'user' | 'app';
+    userType: 'user' | 'app' | 'saml';
     lastActivity: number;
-    authMode: 'none' | 'app' | 'user';
+    authMode: 'none' | 'app' | 'user' | 'saml';
     csrfToken: string; // see middleware/csrf.ts — double-submit cookie pattern
 
     // ── user mode (VITE_AUTH_MODE=user) ───────────────────────────────────────
@@ -17,10 +17,16 @@ declare module 'express-session' {
     // userId         = caller_user_id supplied by the calling app (displayed, in metadata)
     // profile        = caller_profile supplied by the calling app (in metadata)
 
-    userId:       string;                         // caller_user_id (app) | login user_id (user)
+    // ── saml mode (VITE_AUTH_MODE=saml) ───────────────────────────────────────
+    // userId  = the IdP-asserted NameID (displayed in header, passed to agents)
+    // profile = every attribute the IdP asserted (in metadata) — see server/src/saml.ts
+    // sf_agents_access is still consulted (same as app mode) as an allow-list only,
+    // not as the profile source.
+
+    userId:       string;                         // caller_user_id (app) | login user_id (user) | NameID (saml)
     appAuthUserId: string | null;                 // app mode only — sf_user credential
     appName:      string | null;                  // app mode only
-    profile:      Record<string, unknown> | null; // caller_profile (app) | null (user — resolved per-agent)
+    profile:      Record<string, unknown> | null; // caller_profile (app) | asserted attributes (saml) | null (user — resolved per-agent)
   }
 }
 
@@ -54,6 +60,14 @@ export interface SfAgentAccess {
 }
 
 export interface SfAppToken {
+  token: string;
+  user_id: string;
+  profile: Record<string, unknown> | null;
+  expires_at: Date;
+  used: boolean;
+}
+
+export interface SfSamlToken {
   token: string;
   user_id: string;
   profile: Record<string, unknown> | null;

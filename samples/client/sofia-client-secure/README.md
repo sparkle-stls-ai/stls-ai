@@ -121,7 +121,7 @@ Doesn't start the key-exchange sidecar (step 5) — only needed for
 | Variable | Default | Description |
 |---|---|---|
 | `VITE_MODE` | `production` | `debug` or `production` UI mode |
-| `VITE_AUTH_MODE` | `none` | `none`, `user`, or `app`. **`none` = no login at all**: anyone reaching the URL can use every configured agent (the server adds their API keys) and `/api/suggestions`. Use it only on an internal network or behind another auth layer (IAP, VPN, reverse-proxy auth); the server logs a warning at startup when `NODE_ENV=production` and the mode is `none`. |
+| `VITE_AUTH_MODE` | `none` | `none`, `user`, `app`, or `saml`. **`none` = no login at all**: anyone reaching the URL can use every configured agent (the server adds their API keys) and `/api/suggestions`. Use it only on an internal network or behind another auth layer (IAP, VPN, reverse-proxy auth); the server logs a warning at startup when `NODE_ENV=production` and the mode is `none`. `saml` = real SSO against an external IdP — see "SAML v2 SSO" below. |
 | `VITE_BASE` | `/` \| `/a/` \| … | Base path when served under a sub-path (e.g. `/a/`). Must end with `/`. **Build-time** — pass as `--build-arg VITE_BASE=/a/` in Docker. Must match `BASE_PATH`. |
 | `PORT` | `3000` | Express listen port |
 | `NODE_ENV` | `development` | `development` or `production` |
@@ -374,10 +374,13 @@ Identical to sofia-client:
 | `none` | No login. All agents in `sf_agents_config` are accessible to everyone. |
 | `user` | Username + password login form. Access controlled via `sf_agents_access`. |
 | `app` | App-to-app. External app authenticates with `POST /api/auth/app-login`, browser exchanges token via `GET /api/auth/exchange`. |
+| `saml` | Real SSO against an external IdP via SAML v2 (`GET /api/auth/saml/login` → IdP → `POST /api/auth/saml/acs` → `GET /api/auth/saml/exchange`). See below. |
 
-### Cross-site iframe embeds (`app` mode)
+### Cross-site iframe embeds (`app` and `saml` modes)
 
-When the app is loaded inside an `<iframe>` from a third-party portal, browsers refuse to persist/send the `sofia.sid` session cookie in that context. To keep working there, `GET /api/auth/exchange` also returns `sessionToken` (the session id); the SPA keeps it in memory/`sessionStorage` and sends it back as `Authorization: Bearer <sessionToken>` on every subsequent `/api/*` call — including the key-session calls (`/api/proxy/connect`, `/disconnect`, `/heartbeat`) — instead of relying on the cookie (see `server/src/middleware/bearerAuth.ts` and `src/api/apiFetch.ts`). Same-site/standalone use is unaffected — it keeps working via the cookie exactly as before. Only `app` mode is covered; `user` mode remains cookie-only.
+When the app is loaded inside an `<iframe>` from a third-party portal, browsers refuse to persist/send the `sofia.sid` session cookie in that context. To keep working there, `GET /api/auth/exchange` (and its `saml` equivalent, `GET /api/auth/saml/exchange`) also returns `sessionToken` (the session id); the SPA keeps it in memory/`sessionStorage` and sends it back as `Authorization: Bearer <sessionToken>` on every subsequent `/api/*` call — including the key-session calls (`/api/proxy/connect`, `/disconnect`, `/heartbeat`) — instead of relying on the cookie (see `server/src/middleware/bearerAuth.ts` and `src/api/apiFetch.ts`). Same-site/standalone use is unaffected — it keeps working via the cookie exactly as before. Only `app`/`saml` modes are covered; `user` mode remains cookie-only.
+
+For `saml` specifically, the IdP round trip (`/saml/login` → IdP → `/saml/acs`) is always a real top-level browser navigation — it has to leave the iframe to reach the IdP and come back, same as any SAML SP. A portal embedding this app must allow that (its `<iframe>` must not be sandboxed against top-level navigation); this app's code can't work around a portal that blocks it.
 
 Who is allowed to embed the app is controlled by `FRAME_ANCESTORS` (see [Environment variables](#environment-variables)).
 
@@ -391,6 +394,36 @@ node scripts/simulate-app-login.js ^
 ```
 
 It starts a tiny local server on `http://127.0.0.1:5555/` (change with `--harness-port`) serving a page that embeds the app in a centered `<iframe>`, and opens it. `127.0.0.1` and `localhost` are different "sites" for the browser, so the same cross-site cookie rules apply as with a real third-party domain. In DevTools check **Application → Cookies** (was `sofia.sid` accepted?) and **Network → `/api/agents`** (should be `200`, via cookie or via `Authorization: Bearer`). To test the `FRAME_ANCESTORS` restriction, start the server with `FRAME_ANCESTORS=http://127.0.0.1:5555` and confirm the iframe loads; change `--harness-port` without updating it and confirm the browser blocks the frame.
+
+### SAML v2 SSO (`saml` mode)
+
+`user_id`/`profile` come entirely from the IdP's signed assertion (NameID + every
+asserted attribute, passed through verbatim) instead of a password or a
+caller-declared value — see `server/src/saml.ts` and the `/saml/*` routes in
+`server/src/routes/auth.ts`. Pre-provisioning is still required, same as
+`user`/`app` mode: an admin creates one `sf_user` row (`type='saml'`) and the
+matching `sf_agents_access` row(s) for each expected `NameID` *before* it can log
+in (`server/migrations/006_add_saml.sql`) — an IdP-authenticated but unprovisioned
+identity is rejected with a clear error at `/saml/acs`, not silently let through.
+
+Required env vars (`SAML_IDP_ENTRY_POINT`, `SAML_IDP_CERT`, `SAML_SP_ENTITY_ID`,
+`SAML_SP_CALLBACK_URL`; optional `SAML_IDP_ISSUER`) are documented in
+`.env.example`. SP metadata for IdP-side configuration is served at
+`GET /api/auth/saml/metadata`.
+
+**Testing locally** — this repo doesn't bundle a test IdP; run one in Docker, e.g.
+[`kristophjunge/test-saml-idp`](https://github.com/kristophjunge/docker-test-saml-idp)
+(SimpleSAMLphp), which lets you define test users/attributes yourself:
+```bash
+docker run --name=testidp -p 8443:8443 \
+  -e SIMPLESAMLPHP_SP_ENTITY_ID=http://localhost:3000/api/auth/saml/metadata \
+  -e SIMPLESAMLPHP_SP_ASSERTION_CONSUMER_SERVICE=http://localhost:3000/api/auth/saml/acs \
+  kristophjunge/test-saml-idp
+```
+Point `SAML_IDP_ENTRY_POINT`/`SAML_IDP_CERT` at that container's SSO URL/signing
+cert (both shown on its own metadata endpoint), provision a matching `sf_user`
+row for one of its test users, set `VITE_AUTH_MODE=saml`, `npm run dev:all`, and
+click "Sign in with SSO".
 
 ---
 

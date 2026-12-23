@@ -17,7 +17,10 @@ function optional(key: string, fallback: string): string {
 export const DEV_SESSION_SECRET = 'dev-secret-not-for-production';
 
 const rawMode = optional('VITE_MODE', 'debug') as 'debug' | 'production';
-const rawAuth = optional('VITE_AUTH_MODE', 'none') as 'none' | 'app' | 'user';
+const rawAuth = optional('VITE_AUTH_MODE', 'none') as 'none' | 'app' | 'user' | 'saml';
+
+// Required only when VITE_AUTH_MODE=saml; fine to leave unset otherwise.
+const requiredForSaml = (key: string): string => (rawAuth === 'saml' ? required(key) : optional(key, ''));
 
 export const config = {
   PORT: parseInt(optional('PORT', '3000'), 10),
@@ -57,6 +60,13 @@ export const config = {
 
   // Python secure transport service (handles SecureA2ATransportAdapter calls)
   SECURE_TRANSPORT_URL: optional('SECURE_TRANSPORT_URL', 'http://localhost:8090'),
+
+  // ── SAML v2 SSO (only when VITE_AUTH_MODE=saml) ─────────────────────────────
+  SAML_IDP_ENTRY_POINT: requiredForSaml('SAML_IDP_ENTRY_POINT'),   // IdP SSO URL (HTTP-Redirect binding)
+  SAML_IDP_CERT: requiredForSaml('SAML_IDP_CERT'),                 // IdP signing cert, PEM body only (no header/footer)
+  SAML_IDP_ISSUER: optional('SAML_IDP_ISSUER', ''),                // IdP entityID — leave unset to skip that check
+  SAML_SP_ENTITY_ID: requiredForSaml('SAML_SP_ENTITY_ID'),         // this app's own entityID
+  SAML_SP_CALLBACK_URL: requiredForSaml('SAML_SP_CALLBACK_URL'),  // full ACS URL, e.g. https://host/api/auth/saml/acs
 } as const;
 
 export type AppMode = typeof config.MODE;

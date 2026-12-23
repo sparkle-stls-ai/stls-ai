@@ -1,10 +1,12 @@
 import { Router, Request, Response } from 'express';
+import express from 'express';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { pool } from '../db';
 import { config } from '../config';
 import type { SfUser } from '../types';
 import { rejectIfLimited, recordFailure, recordSuccess } from '../middleware/loginRateLimit';
+import { getSaml, profileToAttributes } from '../saml';
 
 const router = Router();
 
@@ -170,6 +172,149 @@ router.get('/exchange', async (req: Request, res: Response): Promise<void> => {
 });
 
 // ---------------------------------------------------------------------------
+// GET /api/auth/saml/login
+// Browser-side: SP-initiated redirect (top-level navigation, not a fetch — an
+// iframe-embedded deployment must leave the iframe for the IdP round trip, same
+// as any SAML SP) to the IdP's SSO endpoint.
+// ---------------------------------------------------------------------------
+router.get('/saml/login', async (req: Request, res: Response): Promise<void> => {
+  if (config.AUTH_MODE !== 'saml') {
+    res.status(404).json({ error: 'Not available in this auth mode' });
+    return;
+  }
+  try {
+    const url = await getSaml().getAuthorizeUrlAsync('', {});
+    res.redirect(url);
+  } catch (err) {
+    console.error('[auth] saml/login error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/auth/saml/acs  (Assertion Consumer Service)
+// The IdP POSTs the SAMLResponse here as a real browser top-level navigation —
+// the one place in this flow where Set-Cookie would actually stick even for an
+// iframe-embedded deployment. Rather than rely on that, this mints a one-time
+// bridge token and redirects to the SPA, which exchanges it below — exactly the
+// same "token in the URL, exchanged by the SPA's own JS" mechanism /exchange
+// above already uses for app-to-app mode, chosen specifically because it already
+// solves the cross-site iframe case (see middleware/bearerAuth.ts).
+// ---------------------------------------------------------------------------
+router.post('/saml/acs', express.urlencoded({ extended: false }), async (req: Request, res: Response): Promise<void> => {
+  if (config.AUTH_MODE !== 'saml') {
+    res.status(404).json({ error: 'Not available in this auth mode' });
+    return;
+  }
+
+  try {
+    const { profile, loggedOut } = await getSaml().validatePostResponseAsync(req.body as Record<string, string>);
+    if (loggedOut || !profile?.nameID) {
+      res.status(401).send('SAML authentication failed');
+      return;
+    }
+
+    const userId = profile.nameID;
+
+    // Pre-provisioning required, same as 'user'/'app' mode: an IdP-authenticated
+    // NameID with no sf_user row is rejected here with a clear error rather than
+    // silently let through to a confusing 403 later (sf_agents_access is FK'd to
+    // sf_user, so an unprovisioned identity could never pass an agent's access
+    // check anyway).
+    const userRow = await pool.query<SfUser>(
+      `SELECT user_id FROM sf_user WHERE user_id = $1 AND type = 'saml' AND active = TRUE`,
+      [userId]
+    );
+    if (!userRow.rows.length) {
+      console.warn(`[auth] saml/acs: unprovisioned NameID ${userId}`);
+      res.status(403).send('This identity has not been granted access to this application.');
+      return;
+    }
+
+    const attributes = profileToAttributes(profile);
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + 60 * 1000); // one-time bridge, consumed immediately by the SPA
+
+    await pool.query(
+      `INSERT INTO sf_saml_tokens (token, user_id, profile, expires_at) VALUES ($1, $2, $3, $4)`,
+      [token, userId, JSON.stringify(attributes), expiresAt]
+    );
+
+    res.redirect(`${config.BASE_PATH}/?saml_token=${encodeURIComponent(token)}`);
+  } catch (err) {
+    console.error('[auth] saml/acs error:', err);
+    res.status(401).send('SAML authentication failed');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/auth/saml/exchange?saml_token=<token>
+// Browser-side: exchanges the one-time bridge token minted by /saml/acs for a
+// session. Mirrors GET /api/auth/exchange (app-to-app mode) above exactly,
+// including the sessionToken bridge for cross-site iframe embeds.
+// ---------------------------------------------------------------------------
+router.get('/saml/exchange', async (req: Request, res: Response): Promise<void> => {
+  if (config.AUTH_MODE !== 'saml') {
+    res.status(404).json({ error: 'Not available in this auth mode' });
+    return;
+  }
+
+  const { saml_token } = req.query as { saml_token?: string };
+  if (!saml_token) {
+    res.status(400).json({ error: 'saml_token required' });
+    return;
+  }
+
+  if (rejectIfLimited(req, res, saml_token)) return;
+
+  try {
+    const result = await pool.query(
+      `UPDATE sf_saml_tokens
+       SET used = TRUE
+       WHERE token = $1 AND used = FALSE AND expires_at > NOW()
+       RETURNING user_id, profile`,
+      [saml_token]
+    );
+
+    if (!result.rows.length) {
+      recordFailure(req, saml_token);
+      res.status(401).json({ error: 'Invalid or expired token' });
+      return;
+    }
+    recordSuccess(req, saml_token);
+
+    const { user_id, profile } = result.rows[0] as { user_id: string; profile: Record<string, unknown> | null };
+
+    await regenerateSession(req);
+
+    req.session.userId        = user_id;
+    req.session.appAuthUserId = null;
+    req.session.userType      = 'saml';
+    req.session.appName       = null;
+    req.session.profile       = profile;
+    req.session.lastActivity  = Date.now();
+    req.session.authMode      = 'saml';
+
+    res.json({ ok: true, userId: user_id, sessionToken: req.sessionID });
+  } catch (err) {
+    console.error('[auth] saml/exchange error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/auth/saml/metadata  (public — no auth required)
+// SP metadata XML for IdP-side configuration.
+// ---------------------------------------------------------------------------
+router.get('/saml/metadata', (_req: Request, res: Response): void => {
+  if (config.AUTH_MODE !== 'saml') {
+    res.status(404).json({ error: 'Not available in this auth mode' });
+    return;
+  }
+  res.type('application/xml').send(getSaml().generateServiceProviderMetadata(null, null));
+});
+
+// ---------------------------------------------------------------------------
 // POST /api/auth/login
 // User login: validates user credentials, creates session.
 // ---------------------------------------------------------------------------
@@ -256,7 +401,7 @@ router.get('/me', (req: Request, res: Response): void => {
   sess.lastActivity = now;
   res.json({
     authenticated: true,
-    userId:   sess.userId,       // caller_user_id (app) | login user_id (user)
+    userId:   sess.userId,       // caller_user_id (app) | login user_id (user) | NameID (saml)
     appName:  sess.appName ?? null,
     userType: sess.userType,
     authMode: config.AUTH_MODE,
