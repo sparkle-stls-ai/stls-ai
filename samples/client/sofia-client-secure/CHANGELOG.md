@@ -7,6 +7,60 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [1.1.0] — 2026-12-23
+
+Issue #87: real SAML v2 Service Provider support, as a new `VITE_AUTH_MODE=saml`
+alongside the existing `none`/`app`/`user`. Binding the verified identity further
+into the A2A pipeline (so downstream agents can verify "this call is really on
+behalf of this human") is out of scope here — tracked separately as #88.
+
+### Added
+- `server/src/saml.ts`: wraps `@node-saml/node-saml` (signature/assertion
+  validation delegated to the library, not hand-rolled). Requests a `persistent`
+  NameID explicitly (`identifierFormat`) — an IdP left to pick its own default can
+  return a `transient` one (a random value, different on every login), found
+  while testing against a real IdP and incompatible with the pre-provisioning
+  model below.
+- `server/src/routes/auth.ts`: four new routes, active only when
+  `AUTH_MODE=saml`:
+  - `GET /saml/login` — real top-level navigation (not fetch) that 302s to the
+    IdP's SSO URL with a signed `AuthnRequest`, so an iframe-embedded deployment
+    still escapes the iframe for the IdP round trip.
+  - `POST /saml/acs` — validates the IdP's signed `SAMLResponse`. Pre-provisioning
+    required, same as `user`/`app` mode: an IdP-authenticated NameID with no
+    `sf_user` row (`type='saml'`, `active=TRUE`) is rejected with a clear 403, not
+    silently let through. On success, mints a one-time bridge token
+    (`sf_saml_tokens`, 60s TTL) and redirects to the SPA — reusing the same
+    "token in the URL, exchanged by the SPA's own JS" mechanism `/exchange`
+    already uses for app-to-app mode, since it already solves the cross-site
+    iframe cookie problem (see `middleware/bearerAuth.ts`).
+  - `GET /saml/exchange?saml_token=...` — claims the bridge token
+    (atomic `UPDATE ... used=FALSE ... RETURNING`, mirroring `/exchange`) and
+    starts the session; `profile` = every attribute the IdP asserted, passed
+    through verbatim.
+  - `GET /saml/metadata` — public SP metadata XML, for IdP-side SP configuration.
+  - Rate-limited via the existing `rejectIfLimited`/`recordFailure`/
+    `recordSuccess` (`middleware/loginRateLimit.ts`), same as `/login` and
+    `/app-login`.
+- `server/migrations/006_add_saml.sql`: `sf_user.type` gains `'saml'`;
+  `pwd_hash` made nullable (a SAML identity never logs in with a password); new
+  `sf_saml_tokens` table.
+- `server/src/routes/proxy.ts`: `resolveAgent()`'s `AUTH_MODE === 'app'` branch
+  extended to `'app' || 'saml'` — both carry a profile produced by the
+  authentication step itself, with `sf_agents_access` used only as an allow-list,
+  unlike `user` mode's per-agent profile resolution.
+- `src/hooks/useAuth.ts` / `src/AppProd.tsx`: "Sign in with SSO" screen and
+  `saml_token` exchange, reusing the same `Authorization: Bearer`
+  cross-site-iframe bridging already built for `app` mode.
+- `.env.example`, `README.md`: `SAML_IDP_ENTRY_POINT`/`SAML_IDP_CERT`/
+  `SAML_IDP_ISSUER`/`SAML_SP_ENTITY_ID`/`SAML_SP_CALLBACK_URL`, and a full local
+  test recipe against a real IdP (`kristophjunge/test-saml-idp`), including the
+  transient-NameID gotcha found while running it.
+
+Verified against a real IdP (not mocked): full happy-path round trip, a
+malformed-assertion rejection, and a validly-signed-but-unprovisioned-identity
+rejection. Full regression pass confirmed `none`/`user`/`app` modes unaffected.
+
 ## [1.0.6] — 2026-12-07
 
 ### Changed

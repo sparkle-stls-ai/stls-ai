@@ -7,6 +7,37 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [1.1.0] — 2026-12-23
+
+Issue #87: real SAML v2 Service Provider support, as a new `VITE_AUTH_MODE=saml`
+alongside the existing `none`/`app`/`user`. Ports the same change made to
+`sofia-client-secure` 1.1.0 (identical `auth.ts`/`saml.ts`/session/middleware
+code — this sample is its plain-A2A twin; see that release's own CHANGELOG entry
+for the full design notes). Binding the verified identity further into the A2A
+pipeline is out of scope here — tracked separately as #88.
+
+### Added
+- `server/src/saml.ts`: wraps `@node-saml/node-saml`, requesting a `persistent`
+  NameID explicitly (required by the pre-provisioning model below).
+- `server/src/routes/auth.ts`: `GET /saml/login`, `POST /saml/acs`,
+  `GET /saml/exchange`, `GET /saml/metadata` — active only when `AUTH_MODE=saml`.
+  Pre-provisioning required (an IdP-authenticated NameID with no matching
+  `sf_user` row is rejected with a 403, not silently let through); rate-limited
+  via the existing `rejectIfLimited`/`recordFailure`/`recordSuccess`, same as
+  `/login` and `/app-login`.
+- `server/migrations/006_add_saml.sql`: `sf_user.type` gains `'saml'`;
+  `pwd_hash` made nullable; new `sf_saml_tokens` table.
+- `server/src/routes/proxy.ts`: `resolveAgent()`'s `AUTH_MODE === 'app'` branch
+  extended to `'app' || 'saml'`.
+- `src/hooks/useAuth.ts` / `src/AppProd.tsx`: "Sign in with SSO" screen and
+  `saml_token` exchange.
+- `.env.example`, `README.md`: `SAML_*` config and a local test recipe against a
+  real IdP (`kristophjunge/test-saml-idp`).
+
+Verified against a real IdP (not mocked): full happy-path round trip, a
+malformed-assertion rejection, and a validly-signed-but-unprovisioned-identity
+rejection. Full regression pass confirmed `none`/`user`/`app` modes unaffected.
+
 ## [1.0.6] — 2026-12-07
 
 Version bump only, to stay aligned with `sofia-client-secure` 1.0.6 —

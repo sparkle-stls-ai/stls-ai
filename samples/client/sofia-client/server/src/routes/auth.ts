@@ -201,15 +201,30 @@ router.get('/saml/login', async (req: Request, res: Response): Promise<void> => 
 // above already uses for app-to-app mode, chosen specifically because it already
 // solves the cross-site iframe case (see middleware/bearerAuth.ts).
 // ---------------------------------------------------------------------------
+// codeql[js/missing-rate-limiting]: rate-limited via rejectIfLimited() below
+// (middleware/loginRateLimit.ts) — once by IP alone before any work (the
+// 'saml-acs' placeholder key, since the real identity isn't known until
+// after the assertion is parsed), and again by NameID+IP once it is known,
+// same as /login and /app-login above. CodeQL's query only recognizes
+// known middleware-chain limiters, not this in-body call, so it re-flags
+// this handler on every scan despite the real check (see /exchange above
+// for the same note).
 router.post('/saml/acs', express.urlencoded({ extended: false }), async (req: Request, res: Response): Promise<void> => {
   if (config.AUTH_MODE !== 'saml') {
     res.status(404).json({ error: 'Not available in this auth mode' });
     return;
   }
 
+  // Unauthenticated endpoint that reaches the database once the assertion's
+  // signature validates (an IdP-authenticated but unprovisioned NameID still
+  // hits sf_user below) — throttle by IP before the expensive XML/signature
+  // work even starts, same reasoning as /login's and /app-login's checks.
+  if (rejectIfLimited(req, res, 'saml-acs')) return;
+
   try {
     const { profile, loggedOut } = await getSaml().validatePostResponseAsync(req.body as Record<string, string>);
     if (loggedOut || !profile?.nameID) {
+      recordFailure(req, 'saml-acs');
       res.status(401).send('SAML authentication failed');
       return;
     }
@@ -226,10 +241,13 @@ router.post('/saml/acs', express.urlencoded({ extended: false }), async (req: Re
       [userId]
     );
     if (!userRow.rows.length) {
+      recordFailure(req, userId);
       console.warn(`[auth] saml/acs: unprovisioned NameID ${userId}`);
       res.status(403).send('This identity has not been granted access to this application.');
       return;
     }
+    recordSuccess(req, 'saml-acs');
+    recordSuccess(req, userId);
 
     const attributes = profileToAttributes(profile);
     const token = crypto.randomBytes(32).toString('hex');
@@ -242,6 +260,7 @@ router.post('/saml/acs', express.urlencoded({ extended: false }), async (req: Re
 
     res.redirect(`${config.BASE_PATH}/?saml_token=${encodeURIComponent(token)}`);
   } catch (err) {
+    recordFailure(req, 'saml-acs');
     console.error('[auth] saml/acs error:', err);
     res.status(401).send('SAML authentication failed');
   }
