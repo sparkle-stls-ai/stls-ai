@@ -411,19 +411,41 @@ Required env vars (`SAML_IDP_ENTRY_POINT`, `SAML_IDP_CERT`, `SAML_SP_ENTITY_ID`,
 `.env.example`. SP metadata for IdP-side configuration is served at
 `GET /api/auth/saml/metadata`.
 
-**Testing locally** — this repo doesn't bundle a test IdP; run one in Docker, e.g.
+**Testing locally** — verified end-to-end against a real IdP. This repo doesn't
+bundle a test IdP; run one in Docker, e.g.
 [`kristophjunge/test-saml-idp`](https://github.com/kristophjunge/docker-test-saml-idp)
-(SimpleSAMLphp), which lets you define test users/attributes yourself:
+(SimpleSAMLphp), which ships two built-in test users (`user1`/`user1pass`,
+`user2`/`user2pass`):
 ```bash
-docker run --name=testidp -p 8443:8443 \
+docker run -d --name=testidp -p 8443:8443 -p 8080:8080 \
   -e SIMPLESAMLPHP_SP_ENTITY_ID=http://localhost:3000/api/auth/saml/metadata \
   -e SIMPLESAMLPHP_SP_ASSERTION_CONSUMER_SERVICE=http://localhost:3000/api/auth/saml/acs \
   kristophjunge/test-saml-idp
 ```
-Point `SAML_IDP_ENTRY_POINT`/`SAML_IDP_CERT` at that container's SSO URL/signing
-cert (both shown on its own metadata endpoint), provision a matching `sf_user`
-row for one of its test users, set `VITE_AUTH_MODE=saml`, `npm run dev:all`, and
-click "Sign in with SSO".
+Get its SSO URL and signing cert from its own metadata:
+```bash
+curl -s http://localhost:8080/simplesaml/saml2/idp/metadata.php > idp_metadata.xml
+# SSO URL is the SingleSignOnService Location attribute
+# Cert is the first ds:X509Certificate value (under <md:KeyDescriptor use="signing">)
+```
+Set `SAML_IDP_ENTRY_POINT` to that SSO URL and `SAML_IDP_CERT` to that cert
+(the base64 body only — no `-----BEGIN/END CERTIFICATE-----` lines), plus
+`SAML_SP_ENTITY_ID=http://localhost:3000/api/auth/saml/metadata` and
+`SAML_SP_CALLBACK_URL=http://localhost:3000/api/auth/saml/acs` to match what
+the container was started with above.
+
+> **Gotcha found while testing this**: this particular image ignores the SP's
+> requested `NameIDPolicy` (`identifierFormat: persistent` in `saml.ts`) and
+> always returns a **transient** NameID — a random value, different on every
+> login. A real IdP (Okta, Azure AD, Keycloak, …) normally honors that request
+> or lets an admin pin a stable attribute as the NameID; this test image just
+> doesn't. So you can't pre-provision `sf_user` with a value you pick in
+> advance here: log in once, read the actual NameID `/saml/acs` logged (or
+> rejected) at `[auth] saml/acs: unprovisioned NameID <value>`, then run
+> `INSERT INTO sf_user (user_id, type, active) VALUES ('<that value>', 'saml', true);`
+> plus a matching `sf_agents_access` row, and log in again.
+
+Set `VITE_AUTH_MODE=saml`, `npm run dev:all`, and click "Sign in with SSO".
 
 ---
 
